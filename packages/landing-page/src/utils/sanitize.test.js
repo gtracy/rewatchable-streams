@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sanitizeHttpUrl, sanitizeHexColor, sanitizeImdbId } from './sanitize';
+import { sanitizeHttpUrl, sanitizeHexColor, sanitizeImdbId, resolvePosterUrl } from './sanitize';
 
 describe('sanitize utilities', () => {
   describe('sanitizeHttpUrl', () => {
@@ -58,6 +58,69 @@ describe('sanitize utilities', () => {
       expect(sanitizeImdbId('tt')).toBeNull();
       expect(sanitizeImdbId('')).toBeNull();
       expect(sanitizeImdbId(null)).toBeNull();
+    });
+  });
+
+  describe('resolvePosterUrl', () => {
+    it('prefers TMDB poster path in movie.img over movie.imageSet', () => {
+      expect(
+        resolvePosterUrl({
+          img: '/6YmeO4pB7XTh8P8F960O1uA14JO.jpg',
+          imageSet: 'https://cdn.movieofthenight.com/expired.jpg',
+        })
+      ).toBe('https://image.tmdb.org/t/p/w342/6YmeO4pB7XTh8P8F960O1uA14JO.jpg');
+    });
+
+    it('accepts full http/https URLs in movie.img', () => {
+      expect(
+        resolvePosterUrl({
+          img: 'https://image.tmdb.org/t/p/w342/custom.jpg',
+          imageSet: 'https://cdn.movieofthenight.com/fallback.jpg',
+        })
+      ).toBe('https://image.tmdb.org/t/p/w342/custom.jpg');
+    });
+
+    it('falls back to movie.imageSet string when movie.img is missing or unsafe', () => {
+      expect(
+        resolvePosterUrl({
+          imageSet: 'https://img.example.com/heat.jpg',
+        })
+      ).toBe('https://img.example.com/heat.jpg');
+
+      expect(
+        resolvePosterUrl({
+          img: 'javascript:alert(1)',
+          imageSet: 'https://img.example.com/heat.jpg',
+        })
+      ).toBe('https://img.example.com/heat.jpg');
+
+      expect(
+        resolvePosterUrl({
+          img: '//evil.com/poster.jpg',
+          imageSet: 'https://img.example.com/heat.jpg',
+        })
+      ).toBe('https://img.example.com/heat.jpg');
+    });
+
+    it('falls back to movie.imageSet.verticalPoster object when movie.img is missing', () => {
+      expect(
+        resolvePosterUrl({
+          imageSet: {
+            verticalPoster: {
+              w240: 'https://img.example.com/w240.jpg',
+              w360: 'https://img.example.com/w360.jpg',
+            },
+          },
+        })
+      ).toBe('https://img.example.com/w360.jpg');
+    });
+
+    it('returns null when movie is missing or has no valid poster URLs', () => {
+      expect(resolvePosterUrl(null)).toBeNull();
+      expect(resolvePosterUrl(undefined)).toBeNull();
+      expect(resolvePosterUrl({})).toBeNull();
+      expect(resolvePosterUrl({ img: 'javascript:alert(1)', imageSet: 'data:image/png;base64,abc' })).toBeNull();
+      expect(resolvePosterUrl({ img: '//evil.com/poster.jpg' })).toBeNull();
     });
   });
 });

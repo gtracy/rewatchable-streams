@@ -102,6 +102,36 @@ describe('DataTable', () => {
       'https://img.example.com/heat.jpg'
     );
     expect(screen.getByText('No Image')).toBeInTheDocument();
+  });
+
+  it('prefers non-expiring TMDB movie.img poster path over movie.imageSet when both are present', () => {
+    const tmdbData = [
+      {
+        pod_title: "'Se7en' With Bill Simmons",
+        pod_date: '2024-01-10T12:00:00Z',
+        pod_link: 'https://cdn.example.com/se7en.mp3',
+        movie: {
+          movie_title: 'Se7en',
+          releaseYear: 1995,
+          img: '/6YmeO4pB7XTh8P8F960O1uA14JO.jpg',
+          imageSet: 'https://cdn.movieofthenight.com/show/556/poster/vertical/en/240.jpg?Expires=1785874201',
+          directors: ['David Fincher'],
+          cast: ['Brad Pitt', 'Morgan Freeman'],
+          streamingOptions: [],
+        },
+      },
+    ];
+
+    render(<DataTable data={tmdbData} isLoading={false} error={null} />);
+
+    expect(screen.getByAltText(/Se7en poster/i)).toHaveAttribute(
+      'src',
+      'https://image.tmdb.org/t/p/w342/6YmeO4pB7XTh8P8F960O1uA14JO.jpg'
+    );
+  });
+
+  it('renders rows metadata, years, streaming labels, directors, and actors', () => {
+    render(<DataTable data={sampleData} isLoading={false} error={null} />);
 
     // Movie years
     expect(screen.getByText('movie year: 1995')).toBeInTheDocument();
