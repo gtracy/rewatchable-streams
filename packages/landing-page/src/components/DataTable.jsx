@@ -8,7 +8,7 @@ import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import PodcastPlayerModal from './PodcastPlayerModal';
 import { trackPodcastPlay, trackDirectorClick, trackActorClick, trackStreamingClick, trackSearch } from '../utils/analytics';
 import { getMoviePath } from '../utils/slugs';
-import { sanitizeHttpUrl, sanitizeHexColor, sanitizeImdbId } from '../utils/sanitize';
+import { sanitizeHttpUrl, sanitizeHexColor, sanitizeImdbId, resolvePosterUrl } from '../utils/sanitize';
 import './DataTable.css';
 
 const URL_FILTER_MAP = [
@@ -202,7 +202,7 @@ const DataTable = ({ data, isLoading, error }) => {
         Cell: ({ cell, row }) => {
           const title = row.original.pod_title || 'Untitled Episode';
           const date = new Date(cell.getValue());
-          const imageUrl = sanitizeHttpUrl(row.original.movie?.imageSet);
+          const imageUrl = resolvePosterUrl(row.original.movie);
           const validImdbId = sanitizeImdbId(row.original.movie?.imdb_id);
           
           return (
