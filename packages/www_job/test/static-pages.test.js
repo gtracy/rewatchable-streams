@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { createRequire } from 'module';
 import { describe, it, expect } from 'vitest';
 
@@ -232,8 +233,8 @@ describe('renderMoviePageHtml', () => {
         const [group] = groupPodcastsByMovie([malicious]);
         const html = renderMoviePageHtml(group, { generatedAt: '2026-11-27T00:00:00.000Z' });
 
-        // Exactly one closing </script> tag (the JSON-LD tag itself)
-        expect(html.match(/<\/script>/gi)).toHaveLength(1);
+        // Exactly three closing </script> tags (JSON-LD + GA4 external + GA4 inline)
+        expect(html.match(/<\/script>/gi)).toHaveLength(3);
         expect(html).not.toContain('javascript:');
         expect(html).not.toContain('<script>alert(1)');
         expect(html).not.toContain('<img src=x');
@@ -315,5 +316,22 @@ describe('generateStaticPages', () => {
         ]);
         expect(result.paths).toContain('/movie/the-godfather-1972/');
         expect(result.paths).toContain('/streaming/free/');
+    });
+
+    it('embeds GA4 with the exact CSP-whitelisted inline script hash on movie and streaming hub pages', () => {
+        const expectedHash = 'sha256-3v/upYekEAQ9KRdUJiJGpbb31z0juSUVe1HswjX5x5U=';
+        const result = generateStaticPages([makePodcast()], '2026-11-27T12:00:00.000Z');
+        const moviePage = result.pages.find((p) => p.type === 'movie');
+        const streamingPage = result.pages.find((p) => p.type === 'streaming');
+
+        for (const page of [moviePage, streamingPage]) {
+            expect(page.html).toContain('<script async src="https://www.googletagmanager.com/gtag/js?id=G-7Z6TRE44CZ"></script>');
+            expect(page.html).toContain("ga-disable-G-7Z6TRE44CZ=true");
+
+            const inlineScriptMatch = page.html.match(/<script>([\s\S]*?)<\/script>/);
+            expect(inlineScriptMatch).toBeTruthy();
+            const actualHash = `sha256-${crypto.createHash('sha256').update(inlineScriptMatch[1], 'utf8').digest('base64')}`;
+            expect(actualHash).toBe(expectedHash);
+        }
     });
 });

@@ -570,6 +570,30 @@ function getSharedStyles() {
 }
 
 /**
+ * Google Analytics 4 head snippet.
+ * IMPORTANT: The inline <script> body must stay byte-for-byte identical to
+ * packages/landing-page/index.html so it matches the CloudFront CSP hash
+ * ('sha256-3v/upYekEAQ9KRdUJiJGpbb31z0juSUVe1HswjX5x5U=').
+ * @returns {string}
+ */
+function getGa4HeadSnippet() {
+    return [
+        '  <!-- Google Analytics 4 -->',
+        '  <script async src="https://www.googletagmanager.com/gtag/js?id=G-7Z6TRE44CZ"></script>',
+        '  <script>',
+        '      window.dataLayer = window.dataLayer || [];',
+        '      function gtag(){dataLayer.push(arguments);}',
+        '      if (document.cookie.split(\';\').some(function(c) { return c.trim() === \'ga-disable-G-7Z6TRE44CZ=true\'; })) {',
+        '        window[\'ga-disable-G-7Z6TRE44CZ\'] = true;',
+        '        gtag(\'consent\', \'default\', { analytics_storage: \'denied\' });',
+        '      }',
+        '      gtag(\'js\', new Date());',
+        '      gtag(\'config\', \'G-7Z6TRE44CZ\');',
+        '    </script>'
+    ].join('\n');
+}
+
+/**
  * Render a static HTML page for a single movie (/movie/<slug>/index.html).
  * @param {object} movieGroup
  * @param {object} [options]
@@ -810,6 +834,7 @@ function renderMoviePageHtml(movieGroup, options = {}) {
         '  <script type="application/ld+json">',
         safeJsonLdStringify(jsonLd),
         '  </script>',
+        getGa4HeadSnippet(),
         '  <style>',
         getSharedStyles(),
         '  </style>',
@@ -1032,6 +1057,7 @@ function renderStreamingHubHtml(hub, options = {}) {
         '  <script type="application/ld+json">',
         safeJsonLdStringify(jsonLd),
         '  </script>',
+        getGa4HeadSnippet(),
         '  <style>',
         getSharedStyles(),
         '  </style>',
