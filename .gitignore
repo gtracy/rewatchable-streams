@@ -9,5 +9,7 @@ node_modules
 function.zip
 .DS_Store
 packages/landing-page/public/local-data.json
+packages/landing-page/build/local-data.json
 bin/tmdb_ids.json
 response.json
+packages/.DS_Store
