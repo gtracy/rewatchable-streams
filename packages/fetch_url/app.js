@@ -1,35 +1,66 @@
 const { S3Client, GetObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+const pino = require("pino");
+
+const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 
 // Environment variables
 const S3_BUCKET = process.env.S3_BUCKET || 'rewatchables';
 const S3_KEY = process.env.S3_KEY || 'data_files/podcast_movie_data.json';
-const URL_EXPIRY_SECONDS = parseInt(process.env.URL_EXPIRY_SECONDS) || 3600; // 1 hour default
+const parsedExpiry = parseInt(process.env.URL_EXPIRY_SECONDS, 10);
+const URL_EXPIRY_SECONDS = Number.isInteger(parsedExpiry) && parsedExpiry > 0 ? parsedExpiry : 3600; // 1 hour default
+
+const DEFAULT_ALLOWED_ORIGINS = 'https://watchthatpod.com,https://www.watchthatpod.com';
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS)
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+// Module-scoped S3 client reused across warm Lambda invocations
+const s3Client = new S3Client({
+    region: process.env.AWS_REGION || 'us-east-2'
+});
+
+/**
+ * Build CORS response headers using the configured origin allowlist
+ */
+function getCorsHeaders(event) {
+    const requestOrigin = event?.headers?.origin || event?.headers?.Origin;
+    const headers = {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Vary': 'Origin'
+    };
+
+    if (requestOrigin && ALLOWED_ORIGINS.includes(requestOrigin)) {
+        headers['Access-Control-Allow-Origin'] = requestOrigin;
+    }
+
+    return headers;
+}
 
 /**
  * Generate a signed URL for the podcast data JSON file
  */
-async function generateSignedUrl() {
+async function generateSignedUrl(client = s3Client) {
     try {
-        // Initialize S3 client
-        const s3Client = new S3Client({ 
-            region: process.env.AWS_REGION || 'us-east-2' 
-        });
-        
         // Create the GetObject command
         const command = new GetObjectCommand({
             Bucket: S3_BUCKET,
             Key: S3_KEY,
         });
-        
+
         // Generate the signed URL
-        const signedUrl = await getSignedUrl(s3Client, command, {
+        const signedUrl = await getSignedUrl(client, command, {
             expiresIn: URL_EXPIRY_SECONDS
         });
-        
-        console.log(`Generated signed URL for ${S3_BUCKET}/${S3_KEY}`);
-        console.log(`URL expires in ${URL_EXPIRY_SECONDS} seconds`);
-        
+
+        logger.info(
+            { bucket: S3_BUCKET, key: S3_KEY, expiresIn: URL_EXPIRY_SECONDS },
+            'Generated signed URL'
+        );
+
         return {
             success: true,
             url: signedUrl,
@@ -38,9 +69,12 @@ async function generateSignedUrl() {
             key: S3_KEY,
             generated_at: new Date().toISOString()
         };
-        
+
     } catch (error) {
-        console.error('Error generating signed URL:', error);
+        logger.error(
+            { err: error, bucket: S3_BUCKET, key: S3_KEY },
+            'Error generating signed URL'
+        );
         throw error;
     }
 }
@@ -49,34 +83,49 @@ async function generateSignedUrl() {
  * Lambda handler function
  */
 async function handler(event, context) {
-    try {
-        const result = await generateSignedUrl();
-        
+    const headers = getCorsHeaders(event);
+    const httpMethod = (event?.httpMethod || event?.requestContext?.http?.method || '').toUpperCase();
+
+    if (httpMethod === 'OPTIONS') {
         return {
             statusCode: 200,
-            headers: {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Headers': 'Content-Type',
-                'Access-Control-Allow-Methods': 'GET, OPTIONS'
-            },
-            body: JSON.stringify(result)
+            headers,
+            body: ''
         };
-        
-    } catch (error) {
-        console.error('Handler error:', error);
-        
+    }
+
+    if (httpMethod !== 'GET') {
         return {
-            statusCode: 500,
+            statusCode: 405,
             headers: {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Headers': 'Content-Type',
-                'Access-Control-Allow-Methods': 'GET, OPTIONS'
+                ...headers,
+                'Allow': 'GET, OPTIONS'
             },
             body: JSON.stringify({
                 success: false,
-                error: error.message,
+                error: 'Method not allowed'
+            })
+        };
+    }
+
+    try {
+        const result = await generateSignedUrl();
+
+        return {
+            statusCode: 200,
+            headers,
+            body: JSON.stringify(result)
+        };
+
+    } catch (error) {
+        logger.error({ err: error }, 'Handler error');
+
+        return {
+            statusCode: 500,
+            headers,
+            body: JSON.stringify({
+                success: false,
+                error: 'Internal server error',
                 generated_at: new Date().toISOString()
             })
         };
@@ -85,5 +134,6 @@ async function handler(event, context) {
 
 module.exports = {
     handler,
-    generateSignedUrl
+    generateSignedUrl,
+    getCorsHeaders
 };

@@ -4,6 +4,19 @@
     "author": "greg tracy",
     "version": "0.1.0",
     "private": true,
+    "scripts": {
+        "install:all": "for d in packages/fetch_url packages/rss_polling packages/streams_fetch packages/streams_refresh packages/www_job packages/landing-page bin utils infra; do echo \"==> Installing $d\" && (cd \"$d\" && npm install) || exit 1; done",
+        "setup": "npm run install:all",
+        "test:fixtures": "node --test test/fixtures.test.js",
+        "test:backend": "for d in packages/fetch_url packages/rss_polling packages/streams_fetch packages/streams_refresh packages/www_job bin utils; do echo \"==> Testing $d\" && (cd \"$d\" && npm test) || exit 1; done",
+        "test:frontend": "cd packages/landing-page && npm test",
+        "test:infra": "cd infra && npm test",
+        "build:frontend": "cd packages/landing-page && npm run build",
+        "cdk:synth": "cd infra && npx cdk synth",
+        "cdk:diff": "cd infra && npx cdk diff",
+        "cdk:deploy": "cd infra && npx cdk deploy",
+        "test": "npm run test:fixtures && npm run test:backend && npm run test:frontend && npm run test:infra"
+    },
     "repository": {
         "type": "git",
         "url": "git+https://github.com/gtracy/rewatchable-streams.git"

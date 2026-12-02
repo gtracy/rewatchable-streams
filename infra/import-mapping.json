@@ -1,0 +1,38 @@
+{
+  "PodcastMoviesTable25F87EDD": {
+    "TableName": "podcast_movies"
+  },
+  "MovieStreamsTable7201B680": {
+    "TableName": "movie_streams"
+  },
+  "RewatchablesBucketBD013596": {
+    "BucketName": "rewatchables"
+  },
+  "WebappOac": {
+    "Id": "E37NWW31HH6LV2"
+  },
+  "SubdirectoryIndexFunction0E791191": {
+    "FunctionARN": "arn:aws:cloudfront::315817266687:function/watchthatpod-subdirectory-index"
+  },
+  "SecurityHeadersPolicyE1741D63": {
+    "Id": "f7915199-1e8b-4e0e-b132-f3386c8b72fa"
+  },
+  "WebappDistribution": {
+    "Id": "E3UTGKV2VWOXDQ"
+  },
+  "RssPollingFunction507C14A6": {
+    "FunctionName": "rewatchables-rss-polling"
+  },
+  "StreamFetchFunctionC68A9EF8": {
+    "FunctionName": "rewatchables-stream-fetch"
+  },
+  "StreamRefreshFunctionE0BFDD85": {
+    "FunctionName": "rewatchables-stream-refresh"
+  },
+  "BuildJsonFunction5397C2E0": {
+    "FunctionName": "rewatchables-build-JSON"
+  },
+  "FetchUrlFunctionC61A7A13": {
+    "FunctionName": "rewatchables-fetch_url"
+  }
+}

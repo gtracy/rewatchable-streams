@@ -3,100 +3,163 @@
 const fs = require('fs');
 const path = require('path');
 
-// .env.json holds local secrets and is gitignored; on Lambda the same values
-// come from the function configuration, so only load the file when present.
-// (Previously this threw ENOENT at require time whenever .env.json was
-// missing, so the handler could not even load on Lambda.)
-const envJsonPath = path.resolve(__dirname, '../../.env.json');
-if (fs.existsSync(envJsonPath)) {
-    require('dotenv-json')({ path: envJsonPath });
+const envPath = path.resolve(__dirname, '../../.env.json');
+if (fs.existsSync(envPath)) {
+    require('dotenv-json')({ path: envPath });
 }
 const config = require('../../config');
 const logger = require('pino')(config.getLogConfig());
-const fetchStream = require('../../utils/streams').fetchStream;
+const { fetchStream, isRateLimitError } = require('../../utils/streams');
 
-const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
-const { DynamoDBDocumentClient, QueryCommand } = require("@aws-sdk/lib-dynamodb");
+const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+const { DynamoDBDocumentClient, QueryCommand } = require('@aws-sdk/lib-dynamodb');
 
-// Quota economics (see issue #72): ~450 titles in the catalog, Movie of the
-// Night enforces per-minute burst limits and a monthly quota. At the default
-// 5 movies/hour the catalog refreshes every ~3.75 days on ~3,600 calls/month,
-// well below a standard 10,000 req/mo quota.
-const DEFAULT_LIMIT = 5;
+// Quota economics (issue #72):
+// Movie of the Night's Free Plan enforces a hard cap of 1,000 requests/month
+// plus short-term burst rate limits. Production CDK schedules a daily batch of
+// STREAM_REFRESH_LIMIT=25 (~760 calls/month, refreshing ~425 titles every ~17
+// days) with 500ms pacing and a 25-request quota reserve so newly published
+// podcast episodes (streams_fetch) always retain API headroom.
+const DEFAULT_STREAM_REFRESH_LIMIT = 5;
+const MAX_STREAM_REFRESH_LIMIT = 50;
 const DEFAULT_PACING_MS = 500;
+const MAX_PACING_MS = 10000;
+const DEFAULT_QUOTA_RESERVE = 25;
 
 function sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function getRefreshLimit() {
-    const parsed = parseInt(process.env.STREAM_REFRESH_LIMIT || '', 10);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LIMIT;
+    const parsed = Number.parseInt(process.env.STREAM_REFRESH_LIMIT || '', 10);
+    if (Number.isNaN(parsed) || parsed <= 0) {
+        return DEFAULT_STREAM_REFRESH_LIMIT;
+    }
+    return Math.min(parsed, MAX_STREAM_REFRESH_LIMIT);
 }
 
 function getPacingMs() {
-    const parsed = parseInt(process.env.STREAM_REFRESH_PACING_MS || '', 10);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_PACING_MS;
+    const parsed = Number.parseInt(process.env.STREAM_REFRESH_PACING_MS || '', 10);
+    if (Number.isNaN(parsed) || parsed < 0) {
+        return DEFAULT_PACING_MS;
+    }
+    return Math.min(parsed, MAX_PACING_MS);
 }
 
-exports.handler = async (event, context, deps = {}) => {
+function getQuotaReserve() {
+    const parsed = Number.parseInt(process.env.STREAM_REFRESH_QUOTA_RESERVE || '', 10);
+    if (Number.isNaN(parsed) || parsed < 0) {
+        return DEFAULT_QUOTA_RESERVE;
+    }
+    return parsed;
+}
+
+exports.handler = async (event, context, deps) => {
     const limit = getRefreshLimit();
     const pacingMs = getPacingMs();
+    const quotaReserve = getQuotaReserve();
+
     const metrics = {
         movies_examined: 0,
         movies_updated: 0,
         movies_failed: 0,
         rate_limited: false,
-        // The streaming-availability client does not surface quota headers,
-        // so remaining quota is unknown here; 429 responses are the quota
-        // signal and stop the batch (see below).
+        quota_low: false,
         api_quota_remaining: null,
     };
 
     try {
         const oldestMovies = await getOldestMovieStreams(limit);
+        let fetchesAttempted = 0;
+
         for (let i = 0; i < oldestMovies.length; i++) {
             const movie = oldestMovies[i];
-            // Pace fetches so the batch never bursts past the API's
-            // per-minute limit. No delay before the first fetch.
-            if (i > 0 && pacingMs > 0) {
+            const tmdbId = Number(movie?.tmdb_id);
+            if (!Number.isInteger(tmdbId) || tmdbId <= 0) {
+                logger.warn({ movie }, 'Skipping movie record with missing or invalid tmdb_id');
+                continue;
+            }
+
+            if (fetchesAttempted > 0 && pacingMs > 0) {
                 await sleep(pacingMs);
             }
+
+            fetchesAttempted++;
             metrics.movies_examined++;
-            const result = await fetchStream(movie.tmdb_id, deps);
-            if (result && result.ok) {
-                metrics.movies_updated++;
-            } else {
-                metrics.movies_failed++;
-                if (result && result.rateLimited) {
-                    // Stop the batch immediately and exit cleanly instead of
-                    // hammering a rate-limited API; Lambda will not retry in
-                    // an error storm and the next hourly run picks up where
-                    // this one stopped. fetchStream already bumped the
-                    // failed title's last_updated so the queue still advances.
-                    metrics.rate_limited = true;
+
+            try {
+                const result = deps
+                    ? await fetchStream(tmdbId, deps)
+                    : await fetchStream(tmdbId);
+
+                if (result && typeof result.quotaRemaining === 'number') {
+                    metrics.api_quota_remaining = result.quotaRemaining;
+                }
+
+                if (!result || result.ok) {
+                    metrics.movies_updated++;
+                } else {
+                    metrics.movies_failed++;
+                    if (result.rateLimited) {
+                        metrics.rate_limited = true;
+                        logger.warn(
+                            {
+                                tmdbId,
+                                title: movie.title,
+                                retryAfter: result.retryAfter,
+                                apiQuotaRemaining: metrics.api_quota_remaining,
+                            },
+                            'Rate limit (429) from streaming API; stopping refresh batch cleanly'
+                        );
+                        break;
+                    }
+                }
+
+                if (
+                    i < oldestMovies.length - 1 &&
+                    metrics.api_quota_remaining !== null &&
+                    metrics.api_quota_remaining <= quotaReserve
+                ) {
+                    metrics.quota_low = true;
                     logger.warn(
-                        { movie, retryAfter: result.retryAfter },
-                        'Rate limit (429) from streaming API — stopping this batch'
+                        {
+                            apiQuotaRemaining: metrics.api_quota_remaining,
+                            quotaReserve,
+                        },
+                        'API quota reserve threshold reached; stopping refresh batch early'
                     );
                     break;
                 }
+            } catch (itemError) {
+                metrics.movies_failed++;
+                if (typeof isRateLimitError === 'function' && isRateLimitError(itemError)) {
+                    metrics.rate_limited = true;
+                    logger.warn(
+                        { tmdbId, title: movie.title, errorMessage: itemError?.message },
+                        'Rate limit error thrown during refresh; stopping refresh batch cleanly'
+                    );
+                    break;
+                }
+                logger.error(
+                    { err: itemError, tmdbId, title: movie.title },
+                    'Unexpected error refreshing movie stream'
+                );
             }
         }
+
         logger.info(
-            { ...metrics, refresh_count: metrics.movies_updated },
-            `refreshed ${metrics.movies_updated} movies (${metrics.movies_failed} failed, ${metrics.movies_examined} examined)`
+            { ...metrics, refreshCount: metrics.movies_updated },
+            'Refreshed movie streams'
         );
     } catch (error) {
-        logger.error({ error, ...metrics }, "An error occurred in main execution:");
+        logger.error({ err: error, ...metrics }, 'An error occurred in main execution');
     }
 
     return metrics;
 };
 
-
 /**
- * Fetches the N oldest records from the movie_streams table using the corrected GSI.
+ * Fetches the N oldest records from the movie_streams table using `last_updated-index`.
  *
  * @param {number} limit - The maximum number of records to fetch (e.g., 25).
  * @returns {Promise<Array<object>>} - A list of the oldest movie stream records.
@@ -104,32 +167,43 @@ exports.handler = async (event, context, deps = {}) => {
 async function getOldestMovieStreams(limit) {
     const client = new DynamoDBClient(config.getAWSConfig());
     const docClient = DynamoDBDocumentClient.from(client);
-    logger.info(`Attempting to fetch ${limit} oldest records from table '${process.env.DYNAMO_MOVIE_STREAMS_TABLE}'`);
+    const tableName =
+        process.env.DYNAMO_MOVIE_STREAMS_TABLE ||
+        process.env.MOVIE_STREAMS_TABLE ||
+        'movie_streams';
+    logger.info({ limit, tableName }, 'Attempting to fetch oldest records');
 
     const queryCommand = new QueryCommand({
-        TableName: process.env.DYNAMO_MOVIE_STREAMS_TABLE,
+        TableName: tableName,
         IndexName: 'last_updated-index',
-        KeyConditionExpression: `#gsi_pk = :pk_val`,
+        KeyConditionExpression: '#gsi_pk = :pk_val',
         ExpressionAttributeNames: {
-          '#gsi_pk': 'gsi_pk',
+            '#gsi_pk': 'gsi_pk',
         },
         ExpressionAttributeValues: {
-          ':pk_val': 'ALL_MOVIES',
+            ':pk_val': 'ALL_MOVIES',
         },
         ScanIndexForward: true, // true = oldest first
         Limit: limit,
-        ProjectionExpression: "tmdb_id, title, last_updated"
+        ProjectionExpression: 'tmdb_id, title, last_updated',
     });
 
     try {
         const result = await docClient.send(queryCommand);
-        logger.info(`Successfully fetched ${result.Items ? result.Items.length : 0} records.`);
+        logger.info(
+            { count: result.Items ? result.Items.length : 0 },
+            'Successfully fetched oldest movie stream records'
+        );
         return result.Items || [];
     } catch (error) {
-        logger.error({error},"Error fetching oldest movie streams:");
+        logger.error({ err: error, limit, tableName }, 'Error fetching oldest movie streams');
         throw error;
     }
 }
 
-// Exported for unit tests (test/streams_refresh.test.js).
 exports.getOldestMovieStreams = getOldestMovieStreams;
+exports.getRefreshLimit = getRefreshLimit;
+exports.getPacingMs = getPacingMs;
+exports.getQuotaReserve = getQuotaReserve;
+exports.sleep = sleep;
+exports.logger = logger;

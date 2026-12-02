@@ -1,4 +1,13 @@
-'use script';
+'use strict';
+
+function getLogger() {
+    try {
+        const pino = require(require.resolve('pino', { paths: [__dirname, process.cwd()] }));
+        return pino(module.exports.getLogConfig());
+    } catch {
+        return null;
+    }
+}
 
 module.exports = {
 
@@ -7,8 +16,12 @@ module.exports = {
     },
 
     getEnv : function getEnv() {
-        if( process.env.NODE_ENV === 'prod' ) {
-            return process.env.NODE_ENV;
+        if (
+            process.env.NODE_ENV === 'prod' ||
+            process.env.NODE_ENV === 'production' ||
+            Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+        ) {
+            return 'prod';
         } else {
             return 'dev';
         }
@@ -24,16 +37,24 @@ module.exports = {
 
         return({
             level: level,
-            autoLogging: false
+            autoLogging: false,
+            redact: [
+                '*.access_secret',
+                '*.access_id',
+                '*.api_key',
+                'err.config.url',
+                'err.config.headers.Authorization',
+                'err.config.headers.authorization',
+                'awsConfig.access_secret',
+                'awsConfig.access_id'
+            ]
         });
     },
 
     getAWSConfig : function getAWSConfig(cloud_sqs) {
-        if( process.env.NODE_ENV === 'prod' || cloud_sqs ) {
+        if (module.exports.getEnv() === 'prod' || cloud_sqs) {
             return {
-                region : process.env.AWS_REGION,
-                access_id : process.env.AWS_ACCESS_ID,
-                access_secret : process.env.AWS_ACCESS_SECRET
+                region : process.env.AWS_REGION || 'us-east-2'
             }
         } else {
             return {
@@ -43,7 +64,10 @@ module.exports = {
     },
 
     getSQSConfig : function getSQSConfig(queue) {
-        console.log('ERROR: missing SQS configuration');
+        const logger = getLogger();
+        if (logger) {
+            logger.error({ queue }, 'Missing SQS configuration');
+        }
         return undefined;
     }
 
