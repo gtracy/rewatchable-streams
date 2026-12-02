@@ -20,8 +20,9 @@ flowchart LR
     MOTN --> MS[(DynamoDB<br/>movie_streams)]
     MS -- last_updated-index GSI --> SR[packages/streams_refresh<br/>daily EventBridge Lambda]
     SR --> MOTN
-    PM --> WJ[packages/www_job<br/>DynamoDB Stream Lambda]
-    MS -- DynamoDB Stream --> WJ
+    SF -. async invoke .-> WJ[packages/www_job<br/>daily EventBridge Lambda]
+    PM --> WJ
+    MS --> WJ
     WJ --> S3[(S3: rewatchables<br/>data_files/podcast_movie_data.json)]
     LP[packages/landing-page<br/>React SPA on S3] --> FU[packages/fetch_url<br/>API Gateway Lambda]
     FU --> S3
@@ -32,17 +33,18 @@ flowchart LR
    up each new episode's movie in TMDB, and writes it to `podcast_movies`.
 2. **Enrich** — `streams_fetch` is triggered by the `podcast_movies` DynamoDB
    Stream, fetches streaming availability from the Movie of the Night API
-   (via shared logic in `utils/streams.js`), and writes it to `movie_streams`.
+   (via shared logic in `utils/streams.js`), writes it to `movie_streams`, and
+   asynchronously triggers `www_job` so new episodes publish immediately.
 3. **Refresh** — `streams_refresh` runs daily via EventBridge (`cron(15 9 * * ? *)`)
    and re-fetches streaming details for the 25 oldest entries in `movie_streams`
    (queried via the `last_updated-index` GSI) with 500ms pacing, 429 backoff,
    failure queue advancement, and a 25-request quota reserve so availability
    stays current within Movie of the Night's 1,000 requests/month Free Plan cap.
-4. **Publish** — `www_job` is triggered by the `movie_streams` DynamoDB Stream
-   (with a 60s batching window to coalesce batch refreshes into a single run),
-   joins `podcast_movies` and `movie_streams`, uploads the merged catalog
-   (`data_files/podcast_movie_data.json`), static movie/streaming pages, and SEO
-   artifacts to `s3://rewatchables`, and invalidates CloudFront.
+4. **Publish** — `www_job` runs daily via EventBridge (`cron(25 9 * * ? *)`,
+   10 minutes after `streams_refresh`) as well as after new episode inserts from
+   `streams_fetch`, joins `podcast_movies` and `movie_streams`, uploads the merged
+   catalog (`data_files/podcast_movie_data.json`), static movie/streaming pages,
+   and SEO artifacts to `s3://rewatchables`, and invalidates CloudFront.
 5. **Serve** — the `landing-page` React SPA (hosted on S3) calls the `fetch_url`
    Lambda through API Gateway, which returns a temporary presigned S3 URL
    (1 hour by default) for the catalog JSON. The bucket itself stays private.
@@ -52,9 +54,9 @@ flowchart LR
 | Path | Role |
 | --- | --- |
 | `packages/rss_polling` | Scheduled Lambda: polls the podcast RSS feed, resolves movies via TMDB, writes to `podcast_movies`. |
-| `packages/streams_fetch` | Lambda triggered by the `podcast_movies` DynamoDB Stream: fetches streaming availability, writes to `movie_streams`. |
-| `packages/streams_refresh` | Scheduled Lambda (daily EventBridge): re-fetches streaming details for the stalest `movie_streams` entries. |
-| `packages/www_job` | Lambda triggered by the `movie_streams` DynamoDB Stream: joins both tables into `podcast_movie_data.json`, static HTML pages, and SEO artifacts in S3. |
+| `packages/streams_fetch` | Lambda triggered by the `podcast_movies` DynamoDB Stream: fetches streaming availability, writes to `movie_streams`, and triggers `www_job`. |
+| `packages/streams_refresh` | Scheduled Lambda (daily EventBridge, `09:15 UTC`): re-fetches streaming details for the stalest `movie_streams` entries. |
+| `packages/www_job` | Scheduled Lambda (daily EventBridge, `09:25 UTC`, plus async invoke from `streams_fetch`): joins both tables into `podcast_movie_data.json`, static HTML pages, and SEO artifacts in S3. |
 | `packages/fetch_url` | API Gateway Lambda: issues a presigned S3 URL for the catalog JSON. |
 | `packages/landing-page` | React (Vite/MUI) web app served from S3 + CloudFront. |
 | `infra/` | AWS CDK (TypeScript) stack managing DynamoDB, S3, CloudFront, API Gateway, Lambdas, and EventBridge. |
@@ -116,6 +118,7 @@ real keys):
 | `MOVIE_OF_THE_NIGHT_API_KEY` | `utils/streams.js` (streaming availability) |
 | `DYNAMO_PODCAST_MOVIES_TABLE` | `rss_polling`, `streams_fetch`, `streams_refresh`, `bin/` |
 | `DYNAMO_MOVIE_STREAMS_TABLE` | `streams_fetch`, `streams_refresh`, `bin/` |
+| `BUILD_JSON_FUNCTION_NAME` | `streams_fetch` — Lambda name invoked asynchronously after new episode inserts (`rewatchables-build-JSON` in prod; unset locally) |
 | `STREAM_REFRESH_LIMIT` | `streams_refresh` — batch size per run (default `5` locally, `25` in prod CDK, max `50`) |
 | `STREAM_REFRESH_PACING_MS` | `streams_refresh` — delay between API calls in ms (default `500`, max `10000`) |
 | `STREAM_REFRESH_QUOTA_RESERVE` | `streams_refresh` — stops batch early if remaining monthly API quota drops to/below this reserve (default `25`) |

@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'module';
+import { mockClient } from 'aws-sdk-client-mock';
+import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 
 const require = createRequire(import.meta.url);
 
@@ -20,16 +22,22 @@ const rootConfig = require('../../../config');
 const app = require('../app');
 const appLambda = require('../app-lambda');
 
+const lambdaMock = mockClient(LambdaClient);
 const samplePodNewImage = fixtures.loadSample('dynamoPod-StarWars.json');
 
 describe('packages/streams_fetch/app.js', () => {
+  const originalEnv = { ...process.env };
+
   beforeEach(() => {
+    lambdaMock.reset();
     mockFetchStream.mockReset();
-    mockFetchStream.mockResolvedValue(undefined);
+    mockFetchStream.mockResolvedValue({ ok: true, rateLimited: false });
+    delete process.env.BUILD_JSON_FUNCTION_NAME;
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    process.env = { ...originalEnv };
   });
 
   it('calls fetchStream with parsed integer tmdb_id for INSERT records', async () => {
@@ -48,22 +56,13 @@ describe('packages/streams_fetch/app.js', () => {
 
     expect(mockFetchStream).toHaveBeenCalledTimes(1);
     expect(mockFetchStream).toHaveBeenCalledWith(11);
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
   });
 
-  it('skips MODIFY and REMOVE records without calling fetchStream', async () => {
-    const event = {
-      Records: [
-        { eventName: 'MODIFY', dynamodb: { NewImage: samplePodNewImage } },
-        { eventName: 'REMOVE', dynamodb: { OldImage: samplePodNewImage } },
-      ],
-    };
+  it('triggers a single asynchronous build-JSON invoke after multiple INSERTs when BUILD_JSON_FUNCTION_NAME is set', async () => {
+    process.env.BUILD_JSON_FUNCTION_NAME = 'rewatchables-build-JSON';
+    lambdaMock.on(InvokeCommand).resolves({ StatusCode: 202 });
 
-    await app.handler(event, {});
-
-    expect(mockFetchStream).not.toHaveBeenCalled();
-  });
-
-  it('processes mixed records in order and only fetches INSERT records', async () => {
     const event = {
       Records: [
         { eventName: 'INSERT', dynamodb: { NewImage: { tmdb_id: { N: '115' } } } },
@@ -74,8 +73,71 @@ describe('packages/streams_fetch/app.js', () => {
 
     await app.handler(event, {});
 
-    expect(mockFetchStream).toHaveBeenCalledTimes(2);
     expect(mockFetchStream.mock.calls).toEqual([[115], [680]]);
+    const invokeCalls = lambdaMock.commandCalls(InvokeCommand);
+    expect(invokeCalls).toHaveLength(1);
+    const invokeInput = invokeCalls[0].args[0].input;
+    expect(invokeInput.FunctionName).toBe('rewatchables-build-JSON');
+    expect(invokeInput.InvocationType).toBe('Event');
+    expect(JSON.parse(Buffer.from(invokeInput.Payload).toString('utf8'))).toEqual({
+      source: 'rewatchables.streams_fetch',
+      updatedCount: 2,
+    });
+  });
+
+  it('does not invoke build-JSON when all INSERT stream lookups return ok=false', async () => {
+    process.env.BUILD_JSON_FUNCTION_NAME = 'rewatchables-build-JSON';
+    mockFetchStream.mockResolvedValue({
+      ok: false,
+      rateLimited: true,
+      errorMessage: 'HTTP 429: Response returned an error code',
+    });
+
+    const event = {
+      Records: [{ eventName: 'INSERT', dynamodb: { NewImage: { tmdb_id: { N: '115' } } } }],
+    };
+
+    await app.handler(event, {});
+
+    expect(mockFetchStream).toHaveBeenCalledTimes(1);
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
+  });
+
+  it('catches and logs async Lambda invoke errors without throwing', async () => {
+    process.env.BUILD_JSON_FUNCTION_NAME = 'rewatchables-build-JSON';
+    const invokeErr = new Error('Lambda service throttled');
+    const errorSpy = vi.spyOn(app.logger, 'error');
+    lambdaMock.on(InvokeCommand).rejects(invokeErr);
+
+    const event = {
+      Records: [{ eventName: 'INSERT', dynamodb: { NewImage: { tmdb_id: { N: '115' } } } }],
+    };
+
+    await expect(app.handler(event, {})).resolves.toBeUndefined();
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1);
+    expect(errorSpy).toHaveBeenCalledWith(
+      {
+        err: invokeErr,
+        functionName: 'rewatchables-build-JSON',
+        updatedCount: 1,
+      },
+      'Failed to trigger asynchronous catalog rebuild'
+    );
+  });
+
+  it('skips MODIFY and REMOVE records without calling fetchStream', async () => {
+    process.env.BUILD_JSON_FUNCTION_NAME = 'rewatchables-build-JSON';
+    const event = {
+      Records: [
+        { eventName: 'MODIFY', dynamodb: { NewImage: samplePodNewImage } },
+        { eventName: 'REMOVE', dynamodb: { OldImage: samplePodNewImage } },
+      ],
+    };
+
+    await app.handler(event, {});
+
+    expect(mockFetchStream).not.toHaveBeenCalled();
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
   });
 
   it('handles an empty Records array without error', async () => {
@@ -86,7 +148,9 @@ describe('packages/streams_fetch/app.js', () => {
   it('catches and logs errors if fetchStream rejects and continues processing remaining records', async () => {
     const apiError = new Error('Stream API failure');
     const errorSpy = vi.spyOn(app.logger, 'error');
-    mockFetchStream.mockRejectedValueOnce(apiError).mockResolvedValueOnce(undefined);
+    mockFetchStream
+      .mockRejectedValueOnce(apiError)
+      .mockResolvedValueOnce({ ok: true, rateLimited: false });
     const event = {
       Records: [
         { eventName: 'INSERT', dynamodb: { NewImage: { tmdb_id: { N: '11' } } } },
