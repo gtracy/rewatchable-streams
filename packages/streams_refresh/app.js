@@ -47,10 +47,14 @@ exports.handler = async (event, context) => {
 async function getOldestMovieStreams(limit) {
     const client = new DynamoDBClient(config.getAWSConfig());
     const docClient = DynamoDBDocumentClient.from(client);
-    logger.info({ limit, tableName: process.env.DYNAMO_MOVIE_STREAMS_TABLE }, 'Attempting to fetch oldest records');
+    const tableName =
+        process.env.DYNAMO_MOVIE_STREAMS_TABLE ||
+        process.env.MOVIE_STREAMS_TABLE ||
+        'movie_streams';
+    logger.info({ limit, tableName }, 'Attempting to fetch oldest records');
 
     const queryCommand = new QueryCommand({
-        TableName: process.env.DYNAMO_MOVIE_STREAMS_TABLE,
+        TableName: tableName,
         IndexName: 'last_updated-index',
         KeyConditionExpression: `#gsi_pk = :pk_val`,
         ExpressionAttributeNames: {
@@ -69,7 +73,7 @@ async function getOldestMovieStreams(limit) {
         logger.info({ count: result.Items ? result.Items.length : 0 }, 'Successfully fetched oldest movie stream records');
         return result.Items || [];
     } catch (error) {
-        logger.error({ err: error, limit, tableName: process.env.DYNAMO_MOVIE_STREAMS_TABLE }, 'Error fetching oldest movie streams');
+        logger.error({ err: error, limit, tableName }, 'Error fetching oldest movie streams');
         throw error;
     }
 }

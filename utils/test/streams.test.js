@@ -199,6 +199,30 @@ describe('utils/streams.js fetchStream', () => {
     await expect(fetchStream(115)).resolves.toBeUndefined();
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
   });
+
+  it('falls back to MOVIE_STREAMS_TABLE and then "movie_streams" when DYNAMO_MOVIE_STREAMS_TABLE is unset', async () => {
+    delete process.env.DYNAMO_MOVIE_STREAMS_TABLE;
+    process.env.MOVIE_STREAMS_TABLE = 'fallback-movie-streams';
+    mockGetShow.mockResolvedValue({
+      ...sampleShowDetails,
+      streamingOptions: { us: [sampleStreamEntry] },
+    });
+    ddbMock.on(PutCommand).resolves({});
+
+    await fetchStream(115);
+    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe('fallback-movie-streams');
+
+    ddbMock.reset();
+    delete process.env.MOVIE_STREAMS_TABLE;
+    mockGetShow.mockResolvedValue({
+      ...sampleShowDetails,
+      streamingOptions: { us: [sampleStreamEntry] },
+    });
+    ddbMock.on(PutCommand).resolves({});
+
+    await fetchStream(115);
+    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe('movie_streams');
+  });
 });
 
 describe('utils/streams.js filterServices', () => {

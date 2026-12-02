@@ -10,9 +10,7 @@ const envPath = path.resolve(__dirname, '../../.env.json');
 if (fs.existsSync(envPath)) {
   require('dotenv-json')({ path: envPath });
 }
-const config = fs.existsSync(path.join(__dirname, 'config.js'))
-  ? require('./config')
-  : require('../../config');
+const config = require('../../config');
 const logger = require('pino')(config.getLogConfig());
 
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
@@ -55,6 +53,10 @@ exports.handler = async (event) => {
   logger.debug({ region: awsConfig.region }, 'Initialized AWS config');
   const client = new DynamoDBClient(awsConfig);
   const docClient = DynamoDBDocumentClient.from(client);
+  const podcastMoviesTable =
+    process.env.DYNAMO_PODCAST_MOVIES_TABLE ||
+    process.env.PODCAST_MOVIES_TABLE ||
+    'podcast_movies';
 
   // Fetch Podcast RSS Feed
   try {
@@ -85,7 +87,7 @@ exports.handler = async (event) => {
 
         // Check if episode already exists in DynamoDB
         const getParams = {
-          TableName: process.env.DYNAMO_PODCAST_MOVIES_TABLE,
+          TableName: podcastMoviesTable,
           Key: { pod_guid: episode.guid }
         };
         const existing = await docClient.send(new GetCommand(getParams));
@@ -148,7 +150,7 @@ exports.handler = async (event) => {
           const movieDetails = detailsResponse.data;
 
           const item = {
-            TableName: process.env.DYNAMO_PODCAST_MOVIES_TABLE,
+            TableName: podcastMoviesTable,
             Item: {
               tmdb_id : movieId,
               imdb_id : movieDetails.imdb_id,

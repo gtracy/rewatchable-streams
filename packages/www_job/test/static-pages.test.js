@@ -4,9 +4,12 @@ import { describe, it, expect } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const {
+    MAX_PAGE_TITLE_LENGTH,
     slugify,
     getMovieSlug,
     getServiceSlug,
+    buildMoviePageTitle,
+    buildStreamingHubPageTitle,
     groupPodcastsByMovie,
     groupMoviesByService,
     renderMoviePageHtml,
@@ -89,6 +92,43 @@ describe('slugify, getMovieSlug, and getServiceSlug', () => {
     });
 });
 
+describe('buildMoviePageTitle and buildStreamingHubPageTitle', () => {
+    it('keeps every movie page title under 70 characters across short, long, and ultra-long titles', () => {
+        const cases = [
+            { title: 'Heat', year: 1995, expected: 'Where to Stream Heat (1995) | Watch That Pod' },
+            { title: 'The Godfather', year: 1972, expected: 'Where to Stream The Godfather (1972) | Watch That Pod' },
+            { title: 'Indiana Jones and the Last Crusade', year: 1989, expected: 'Stream Indiana Jones and the Last Crusade (1989) | Watch That Pod' },
+            { title: 'The Lord of the Rings: The Fellowship of the Ring', year: 2001, expected: 'The Lord of the Rings: The Fellowship of the Ring | Watch That Pod' },
+            { title: 'Dr. Strangelove or: How I Learned to Stop Worrying and Love the Bomb', year: 1964 }
+        ];
+
+        for (const c of cases) {
+            const result = buildMoviePageTitle(c.title, c.year);
+            expect(result.length).toBeLessThan(70);
+            expect(result.length).toBeLessThanOrEqual(MAX_PAGE_TITLE_LENGTH);
+            expect(result).toContain('Watch That Pod');
+            if (c.expected) {
+                expect(result).toBe(c.expected);
+            }
+        }
+    });
+
+    it('keeps every streaming hub page title under 70 characters including long service names', () => {
+        expect(buildStreamingHubPageTitle('Free Streaming', true))
+            .toBe('Free Rewatchables Movies to Stream Right Now | Watch That Pod');
+        expect(buildStreamingHubPageTitle('Prime Video', false))
+            .toBe('The Rewatchables Movies Streaming on Prime Video | Watch That Pod');
+        expect(buildStreamingHubPageTitle('Paramount+ with Showtime', false))
+            .toBe('The Rewatchables Movies on Paramount+ with Showtime | Watch That Pod');
+
+        const veryLongService = 'Super Ultra Mega Deluxe Streaming Service Network Plus';
+        const result = buildStreamingHubPageTitle(veryLongService, false);
+        expect(result.length).toBeLessThan(70);
+        expect(result.length).toBeLessThanOrEqual(MAX_PAGE_TITLE_LENGTH);
+        expect(result).toContain('Watch That Pod');
+    });
+});
+
 describe('groupPodcastsByMovie', () => {
     it('groups multiple episodes for the same movie slug onto one movie page ordered newest-first', () => {
         const ep1 = makePodcast({
@@ -168,7 +208,7 @@ describe('renderMoviePageHtml', () => {
             generatedAt: '2026-11-27T12:00:00.000Z'
         });
 
-        expect(html).toContain('<title>Where to Stream The Godfather (1972) — The Rewatchables | Watch That Pod</title>');
+        expect(html).toContain('<title>Where to Stream The Godfather (1972) | Watch That Pod</title>');
         expect(html).toContain('<link rel="canonical" href="https://watchthatpod.com/movie/the-godfather-1972/">');
         expect(html).toContain('property="og:image" content="https://watchthatpod.com/og-image.jpg"');
         expect(html).toContain('name="twitter:card" content="summary_large_image"');

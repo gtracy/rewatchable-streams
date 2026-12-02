@@ -88,7 +88,7 @@ describe('api service', () => {
       expect(global.fetch).toHaveBeenCalledTimes(2);
       expect(global.fetch).toHaveBeenNthCalledWith(
         1,
-        'https://lyv84who21.execute-api.us-east-2.amazonaws.com/prod/'
+        'https://y04kccftz1.execute-api.us-east-2.amazonaws.com/prod/'
       );
       expect(global.fetch).toHaveBeenNthCalledWith(2, validSignedUrl);
       expect(result).toEqual({
@@ -262,6 +262,43 @@ describe('api service', () => {
         data: localPodcasts,
         generatedAt: null,
         totalPodcasts: 1,
+        success: true,
+      });
+    });
+
+    it('uses VITE_FETCH_URL_ENDPOINT when configured instead of the default endpoint', async () => {
+      vi.stubEnv(
+        'VITE_FETCH_URL_ENDPOINT',
+        'https://custom-api.execute-api.us-east-2.amazonaws.com/prod/'
+      );
+      const validSignedUrl =
+        'https://rewatchables.s3.us-east-2.amazonaws.com/podcasts.json?sig=abc';
+
+      global.fetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            url: validSignedUrl,
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ podcasts: [] }),
+        });
+
+      const result = await fetchData();
+
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      expect(global.fetch).toHaveBeenNthCalledWith(
+        1,
+        'https://custom-api.execute-api.us-east-2.amazonaws.com/prod/'
+      );
+      expect(global.fetch).toHaveBeenNthCalledWith(2, validSignedUrl);
+      expect(result).toEqual({
+        data: [],
+        generatedAt: null,
+        totalPodcasts: 0,
         success: true,
       });
     });

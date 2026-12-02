@@ -5,9 +5,7 @@ const { DynamoDBDocumentClient, ScanCommand } = require("@aws-sdk/lib-dynamodb")
 const { S3Client, PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
 const { CloudFrontClient, CreateInvalidationCommand } = require("@aws-sdk/client-cloudfront");
 
-const config = fs.existsSync(path.join(__dirname, 'config.js'))
-    ? require('./config')
-    : require('../../config');
+const config = require('../../config');
 const logger = require('pino')(config.getLogConfig());
 const {
     generateLlmsTxt,
@@ -19,8 +17,8 @@ const {
 const { generateStaticPages } = require('./static-pages');
 
 // Environment variables
-const PODCAST_MOVIES_TABLE = process.env.PODCAST_MOVIES_TABLE || 'podcast_movies';
-const MOVIE_STREAMS_TABLE = process.env.MOVIE_STREAMS_TABLE || 'movie_streams';
+const PODCAST_MOVIES_TABLE = process.env.PODCAST_MOVIES_TABLE || process.env.DYNAMO_PODCAST_MOVIES_TABLE || 'podcast_movies';
+const MOVIE_STREAMS_TABLE = process.env.MOVIE_STREAMS_TABLE || process.env.DYNAMO_MOVIE_STREAMS_TABLE || 'movie_streams';
 const S3_BUCKET = process.env.S3_BUCKET || 'rewatchables';
 const S3_KEY = process.env.S3_KEY || 'data_files/podcast_movie_data.json';
 const WEBAPP_PREFIX = (process.env.WEBAPP_PREFIX || 'webapp').replace(/^\/+|\/+$/g, '');

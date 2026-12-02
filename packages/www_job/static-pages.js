@@ -2,6 +2,89 @@
 
 const DEFAULT_BASE_URL = 'https://watchthatpod.com';
 const TOP_HUB_PILL_LIMIT = 12;
+const MAX_PAGE_TITLE_LENGTH = 69;
+
+/**
+ * Truncate text cleanly at a word boundary with an ellipsis so it never exceeds maxLength.
+ * @param {string} text
+ * @param {number} maxLength
+ * @returns {string}
+ */
+function truncateText(text, maxLength) {
+    const clean = String(text ?? '').trim();
+    if (clean.length <= maxLength) {
+        return clean;
+    }
+    if (maxLength <= 1) {
+        return clean.slice(0, Math.max(0, maxLength));
+    }
+    const slice = clean.slice(0, maxLength - 1);
+    const lastSpace = slice.lastIndexOf(' ');
+    const base = lastSpace >= Math.floor(slice.length / 2) ? slice.slice(0, lastSpace) : slice;
+    return `${base.replace(/[\s,.:;–—-]+$/, '')}…`;
+}
+
+/**
+ * Build an SEO-friendly movie page <title> guaranteed to be strictly under 70 characters.
+ * @param {string} title
+ * @param {number|string|null} releaseYear
+ * @returns {string}
+ */
+function buildMoviePageTitle(title, releaseYear) {
+    const cleanTitle = String(title || 'Untitled Movie').trim();
+    const yearSuffix = releaseYear ? ` (${releaseYear})` : '';
+    const brand = 'Watch That Pod';
+
+    const candidates = [
+        `Where to Stream ${cleanTitle}${yearSuffix} | ${brand}`,
+        `Stream ${cleanTitle}${yearSuffix} | ${brand}`,
+        `Stream ${cleanTitle} | ${brand}`,
+        `${cleanTitle}${yearSuffix} | ${brand}`,
+        `${cleanTitle} | ${brand}`
+    ];
+
+    for (const candidate of candidates) {
+        if (candidate.length <= MAX_PAGE_TITLE_LENGTH) {
+            return candidate;
+        }
+    }
+
+    const suffix = ` | ${brand}`;
+    const maxTitleLen = MAX_PAGE_TITLE_LENGTH - suffix.length;
+    return `${truncateText(cleanTitle, maxTitleLen)}${suffix}`;
+}
+
+/**
+ * Build an SEO-friendly streaming hub <title> guaranteed to be strictly under 70 characters.
+ * @param {string} displayName
+ * @param {boolean} isFreeHub
+ * @returns {string}
+ */
+function buildStreamingHubPageTitle(displayName, isFreeHub) {
+    const brand = 'Watch That Pod';
+    if (isFreeHub) {
+        return `Free Rewatchables Movies to Stream Right Now | ${brand}`;
+    }
+
+    const cleanName = String(displayName || '').trim();
+    const candidates = [
+        `The Rewatchables Movies Streaming on ${cleanName} | ${brand}`,
+        `The Rewatchables Movies on ${cleanName} | ${brand}`,
+        `Rewatchables Movies on ${cleanName} | ${brand}`,
+        `Rewatchables on ${cleanName} | ${brand}`
+    ];
+
+    for (const candidate of candidates) {
+        if (candidate.length <= MAX_PAGE_TITLE_LENGTH) {
+            return candidate;
+        }
+    }
+
+    const prefix = 'Rewatchables on ';
+    const suffix = ` | ${brand}`;
+    const maxNameLen = MAX_PAGE_TITLE_LENGTH - prefix.length - suffix.length;
+    return `${prefix}${truncateText(cleanName, maxNameLen)}${suffix}`;
+}
 
 /**
  * Shared slug generator — must match the frontend implementation exactly.
@@ -628,7 +711,7 @@ function renderMoviePageHtml(movieGroup, options = {}) {
         }
     }
 
-    const pageTitle = `Where to Stream ${title}${yearSuffix} — The Rewatchables | Watch That Pod`;
+    const pageTitle = buildMoviePageTitle(title, releaseYear);
     const metaDescription = serviceNames.length > 0
         ? `Find where to stream ${title}${yearSuffix} in the US (${serviceNames.slice(0, 4).join(', ')}) and listen to The Rewatchables podcast episode on Watch That Pod.`
         : `Check current US streaming availability for ${title}${yearSuffix} and listen to The Rewatchables podcast episode on Watch That Pod.`;
@@ -906,7 +989,7 @@ function renderStreamingHubHtml(hub, options = {}) {
     const heading = isFreeHub
         ? 'Free Rewatchables Movies to Stream Right Now'
         : `The Rewatchables Movies Streaming on ${displayName}`;
-    const pageTitle = `${heading} | Watch That Pod`;
+    const pageTitle = buildStreamingHubPageTitle(displayName, isFreeHub);
     const movieWord = movies.length === 1 ? 'movie' : 'movies';
     const metaDescription = isFreeHub
         ? `Browse ${movies.length} ${movieWord} featured on The Rewatchables podcast that you can stream for free in the US right now. Updated ${lastUpdated}.`
@@ -1149,9 +1232,12 @@ function generateStaticPages(podcasts, generatedAt, options = {}) {
 }
 
 module.exports = {
+    MAX_PAGE_TITLE_LENGTH,
     slugify,
     getMovieSlug,
     getServiceSlug,
+    buildMoviePageTitle,
+    buildStreamingHubPageTitle,
     groupPodcastsByMovie,
     groupMoviesByService,
     renderMoviePageHtml,

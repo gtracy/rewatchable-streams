@@ -53,7 +53,8 @@ flowchart LR
 | `packages/streams_refresh` | Scheduled Lambda: re-fetches streaming details for the stalest `movie_streams` entries. |
 | `packages/www_job` | Scheduled Lambda: joins both tables into `podcast_movie_data.json` and uploads it to S3. |
 | `packages/fetch_url` | API Gateway Lambda: issues a presigned S3 URL for the catalog JSON. |
-| `packages/landing-page` | React (Vite/MUI) web app served from S3. |
+| `packages/landing-page` | React (Vite/MUI) web app served from S3 + CloudFront. |
+| `infra/` | AWS CDK (TypeScript) stack managing DynamoDB, S3, CloudFront, API Gateway, Lambdas, and EventBridge. |
 | `utils/` | Shared code, including `streams.js` (Movie of the Night fetch logic). |
 | `bin/` | `initDynamo.js` (create the DynamoDB tables), `backfill-streams.js` (backfill `movie_streams` from `podcast_movies`). |
 | `config.js` | Root config: environment, log level, and AWS/DynamoDB Local settings. |
@@ -193,31 +194,27 @@ Targeted scripts:
 - `npm run test:fixtures` — validates `test/fixtures.js` and `samples/` JSON schemas (`node --test`).
 - `npm run test:backend` — runs Vitest across `packages/fetch_url`, `packages/rss_polling`, `packages/streams_fetch`, `packages/streams_refresh`, `packages/www_job`, `bin/`, and `utils/`.
 - `npm run test:frontend` — runs Vitest + React Testing Library in `packages/landing-page`.
+- `npm run test:infra` — runs Vitest CDK template assertions in `infra/`.
 - `npm run build:frontend` — runs the Vite production build check in `packages/landing-page`.
+- `npm run cdk:synth` / `npm run cdk:diff` / `npm run cdk:deploy` — synthesizes, diffs, or deploys `RewatchableStreamsStack` via AWS CDK.
 
 GitHub Actions ([`.github/workflows/test.yml`](.github/workflows/test.yml)) runs
-`test:fixtures`, `test:backend`, `test:frontend`, and `build:frontend` on every
-push to `main` and pull request.
+`test:fixtures`, `test:backend`, `test:frontend`, `test:infra`, `cdk synth`, and
+`build:frontend` on every push to `main` and pull request.
 
 ## Deployment
 
-Lambda packages deploy with their own scripts (from the package directory):
+All AWS infrastructure, Lambda functions, and frontend deployments are managed
+by AWS CDK (`infra/`) and automated via GitHub Actions
+([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)) using GitHub
+OIDC (`GitHubActions-CDK-RewatchableStreams`):
 
-```bash
-cd packages/www_job && ./deploy.sh        # also: npm run deploy
-cd packages/fetch_url && ./deploy.sh      # also: npm run deploy
-```
-
-`streams_refresh` gains the same `./deploy.sh` / `npm run deploy` flow once
-PR #73 merges.
-
-Frontend:
-
-```bash
-cd packages/landing-page && ./deploy-webapp.sh   # builds and syncs to s3://rewatchables/webapp/
-```
-
-Package-level details live in
-[`packages/fetch_url/README.md`](packages/fetch_url/README.md),
-[`packages/www_job/README.md`](packages/www_job/README.md), and
-[`packages/landing-page/DEPLOYMENT.md`](packages/landing-page/DEPLOYMENT.md).
+- **Automatic:** Merging or pushing to `main` runs the full test suite, deploys
+  `RewatchableStreamsStack` via `cdk deploy`, syncs `packages/landing-page/build/`
+  to `s3://rewatchables/webapp/` (preserving `www_job` SEO artifacts), invokes
+  `rewatchables-build-JSON` to enrich `index.html` and invalidate CloudFront,
+  and runs post-deploy smoke checks.
+- **Manual (GitHub):** Trigger **Actions → Deploy → Run workflow** (`workflow_dispatch`).
+- **Manual (Local CLI):** Run `npm run cdk:diff` or `npm run cdk:deploy` from the
+  repo root (requires `TMDB_API_KEY` and `MOVIE_OF_THE_NIGHT_API_KEY` in SSM
+  Parameter Store under `/rewatchables/prod/`).
