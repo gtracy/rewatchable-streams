@@ -1,8 +1,10 @@
 # Rewatchable Streams
-
 Maps episodes of [The Rewatchables](https://www.theringer.com/the-rewatchables)
 podcast to the streaming services where each movie can be watched, and publishes
 the result as a searchable React web app.
+
+[![Test](https://github.com/gtracy/rewatchable-streams/actions/workflows/test.yml/badge.svg)](https://github.com/gtracy/rewatchable-streams/actions/workflows/test.yml)
+[![Deploy](https://github.com/gtracy/rewatchable-streams/actions/workflows/deploy.yml/badge.svg)](https://github.com/gtracy/rewatchable-streams/actions/workflows/deploy.yml)
 
 The pipeline polls the show's RSS feed, resolves each episode's movie via TMDB,
 fetches US streaming availability via the Movie of the Night (Streaming
