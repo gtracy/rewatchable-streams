@@ -13,3 +13,6 @@ packages/landing-page/build/local-data.json
 bin/tmdb_ids.json
 response.json
 packages/.DS_Store
+infra/cdk.out
+infra/dist
+infra/cdk-outputs.json

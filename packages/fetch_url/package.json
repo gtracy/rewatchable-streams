@@ -6,8 +6,7 @@
   "main": "app.js",
   "scripts": {
     "test": "vitest run --passWithNoTests",
-    "local": "node app-local.js",
-    "deploy": "./deploy.sh"
+    "local": "node app-local.js"
   },
   "repository": {
     "type": "git",

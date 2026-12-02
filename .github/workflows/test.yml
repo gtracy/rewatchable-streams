@@ -67,3 +67,31 @@ jobs:
         run: npm run test:frontend
       - name: Build landing page
         run: npm run build:frontend
+
+  infra:
+    name: CDK Infrastructure Tests & Synth
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            infra/package-lock.json
+            packages/fetch_url/package-lock.json
+            packages/rss_polling/package-lock.json
+            packages/streams_fetch/package-lock.json
+            packages/streams_refresh/package-lock.json
+            packages/www_job/package-lock.json
+            utils/package-lock.json
+      - name: Install infrastructure and Lambda bundling dependencies
+        run: |
+          for d in packages/fetch_url packages/rss_polling packages/streams_fetch packages/streams_refresh packages/www_job utils infra; do
+            echo "==> Installing $d"
+            (cd "$d" && npm ci) || exit 1
+          done
+      - name: Run CDK unit tests
+        run: npm --prefix infra test
+      - name: Synthesize CDK stack
+        run: cd infra && npx cdk synth --quiet

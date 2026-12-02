@@ -1,5 +1,5 @@
 // API service for fetching podcast data
-const FETCH_URL_ENDPOINT = 'https://lyv84who21.execute-api.us-east-2.amazonaws.com/prod/';
+const DEFAULT_FETCH_URL_ENDPOINT = 'https://y04kccftz1.execute-api.us-east-2.amazonaws.com/prod/';
 const VIRTUAL_HOSTED_S3_REGEX = /^rewatchables\.s3([.-][a-z0-9-]+)?\.amazonaws\.com$/i;
 const PATH_STYLE_S3_HOST = 's3.us-east-2.amazonaws.com';
 const PATH_STYLE_BUCKET_PREFIX = '/rewatchables/';
@@ -40,8 +40,10 @@ export const fetchData = async () => {
     if (localDataUrl) {
       dataUrl = localDataUrl;
     } else {
+      const fetchUrlEndpoint =
+        import.meta.env.VITE_FETCH_URL_ENDPOINT || DEFAULT_FETCH_URL_ENDPOINT;
       // First, get the signed URL from the fetch_url endpoint
-      const signedUrlResponse = await fetch(FETCH_URL_ENDPOINT);
+      const signedUrlResponse = await fetch(fetchUrlEndpoint);
 
       if (!signedUrlResponse.ok) {
         throw new Error(`Failed to get signed URL: ${signedUrlResponse.status}`);

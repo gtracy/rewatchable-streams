@@ -58,8 +58,12 @@ module.exports.fetchStream = async function(tmdb_id) {
         logger.info({ tmdbId: tmdb_id }, 'Fetching streaming options for US');
         movieStream.streamingOptions = filterServices(usStreamingOptions);
 
+        const tableName =
+            process.env.DYNAMO_MOVIE_STREAMS_TABLE ||
+            process.env.MOVIE_STREAMS_TABLE ||
+            'movie_streams';
         const dynamo_doc = {
-            TableName: process.env.DYNAMO_MOVIE_STREAMS_TABLE,
+            TableName: tableName,
             Item: movieStream
         };
         await docClient.send(new PutCommand(dynamo_doc));

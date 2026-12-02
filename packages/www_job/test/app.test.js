@@ -26,7 +26,9 @@ const cfMock = mockClient(CloudFrontClient);
 
 const ENV_KEYS = [
     'PODCAST_MOVIES_TABLE',
+    'DYNAMO_PODCAST_MOVIES_TABLE',
     'MOVIE_STREAMS_TABLE',
+    'DYNAMO_MOVIE_STREAMS_TABLE',
     'S3_BUCKET',
     'S3_KEY',
     'WEBAPP_PREFIX',
@@ -557,6 +559,28 @@ describe('generateRewatchableStreamsData', () => {
             ])
         );
         expect(putKeys.every((item) => item.Bucket === 'custom-bucket')).toBe(true);
+    });
+
+    it('falls back to DYNAMO_PODCAST_MOVIES_TABLE and DYNAMO_MOVIE_STREAMS_TABLE when PODCAST_MOVIES_TABLE and MOVIE_STREAMS_TABLE are unset', async () => {
+        process.env.DYNAMO_PODCAST_MOVIES_TABLE = 'dynamo_custom_podcasts';
+        process.env.DYNAMO_MOVIE_STREAMS_TABLE = 'dynamo_custom_movies';
+
+        const { generateRewatchableStreamsData } = loadAppFresh();
+        const { podcastItem, movieItem } = buildSamplePodcastAndMovie();
+
+        ddbMock
+            .on(ScanCommand, { TableName: 'dynamo_custom_podcasts' })
+            .resolves({ Items: [podcastItem] })
+            .on(ScanCommand, { TableName: 'dynamo_custom_movies' })
+            .resolves({ Items: [movieItem] });
+        s3Mock.on(PutObjectCommand).resolves({});
+        s3Mock.on(GetObjectCommand).rejects(new Error('NoSuchKey'));
+
+        const summary = await generateRewatchableStreamsData();
+
+        expect(summary.total_podcasts).toBe(1);
+        const scanTables = ddbMock.commandCalls(ScanCommand).map((c) => c.args[0].input.TableName);
+        expect(scanTables).toEqual(['dynamo_custom_podcasts', 'dynamo_custom_movies']);
     });
 
     it('handles an empty podcast_movies table and uploads empty podcasts array', async () => {

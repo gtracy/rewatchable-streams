@@ -1,0 +1,124 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            packages/fetch_url/package-lock.json
+            packages/rss_polling/package-lock.json
+            packages/streams_fetch/package-lock.json
+            packages/streams_refresh/package-lock.json
+            packages/www_job/package-lock.json
+            packages/landing-page/package-lock.json
+            bin/package-lock.json
+            utils/package-lock.json
+            infra/package-lock.json
+      - name: Install all package dependencies
+        run: |
+          for d in packages/fetch_url packages/rss_polling packages/streams_fetch packages/streams_refresh packages/www_job packages/landing-page bin utils infra; do
+            echo "==> Installing $d"
+            (cd "$d" && npm ci) || exit 1
+          done
+      - name: Validate shared fixtures
+        run: npm run test:fixtures
+      - name: Run backend tests
+        run: npm run test:backend
+      - name: Run frontend tests
+        run: npm run test:frontend
+      - name: Run CDK infrastructure tests
+        run: npm --prefix infra test
+      - name: Synthesize CDK stack
+        run: cd infra && npx cdk synth --quiet
+      - name: Build React frontend
+        run: npm run build:frontend
+      - name: Upload frontend build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: landing-page-build
+          path: packages/landing-page/build
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy to AWS
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            packages/fetch_url/package-lock.json
+            packages/rss_polling/package-lock.json
+            packages/streams_fetch/package-lock.json
+            packages/streams_refresh/package-lock.json
+            packages/www_job/package-lock.json
+            utils/package-lock.json
+            infra/package-lock.json
+      - name: Install backend, utils, and CDK dependencies
+        run: |
+          for d in packages/fetch_url packages/rss_polling packages/streams_fetch packages/streams_refresh packages/www_job utils infra; do
+            echo "==> Installing $d"
+            (cd "$d" && npm ci) || exit 1
+          done
+      - name: Download frontend build artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: landing-page-build
+          path: packages/landing-page/build
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::315817266687:role/GitHubActions-CDK-RewatchableStreams
+          aws-region: us-east-2
+      - name: Deploy CDK stack
+        run: cd infra && npx cdk deploy --require-approval never --outputs-file cdk-outputs.json
+      - name: Sync frontend build to S3
+        run: |
+          aws s3 sync packages/landing-page/build/ s3://rewatchables/webapp/ \
+            --region us-east-2 \
+            --delete \
+            --exclude "llms.txt" \
+            --exclude "llms-full.txt" \
+            --exclude "sitemap.xml" \
+            --exclude "ai-catalog.json" \
+            --exclude ".well-known/*" \
+            --exclude "movie/*" \
+            --exclude "streaming/*"
+      - name: Invoke rewatchables-build-JSON (www_job) for SEO enrichment and cache invalidation
+        run: |
+          aws lambda invoke \
+            --function-name rewatchables-build-JSON \
+            --region us-east-2 \
+            --invocation-type RequestResponse \
+            --cli-read-timeout 300 \
+            /tmp/www-job-response.json
+          cat /tmp/www-job-response.json
+      - name: Run post-deploy smoke checks
+        run: |
+          API_ENDPOINT=$(jq -r '.RewatchableStreamsStack.FetchUrlApiEndpoint' infra/cdk-outputs.json)
+          SIGNED_URL=$(curl -fsS -H "Origin: https://watchthatpod.com" "$API_ENDPOINT" | jq -r '.url')
+          curl -fsS -o /dev/null "$SIGNED_URL"
+          curl -fsSI https://watchthatpod.com/

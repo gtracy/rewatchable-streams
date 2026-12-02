@@ -72,6 +72,22 @@ describe('packages/streams_refresh/app.js getOldestMovieStreams', () => {
 
     await expect(app.getOldestMovieStreams(5)).rejects.toThrow('Index not found');
   });
+
+  it('falls back to MOVIE_STREAMS_TABLE and then "movie_streams" when DYNAMO_MOVIE_STREAMS_TABLE is unset', async () => {
+    delete process.env.DYNAMO_MOVIE_STREAMS_TABLE;
+    process.env.MOVIE_STREAMS_TABLE = 'fallback-movie-streams';
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    await app.getOldestMovieStreams(3);
+    expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input.TableName).toBe('fallback-movie-streams');
+
+    ddbMock.reset();
+    delete process.env.MOVIE_STREAMS_TABLE;
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    await app.getOldestMovieStreams(3);
+    expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input.TableName).toBe('movie_streams');
+  });
 });
 
 describe('packages/streams_refresh/app.js handler', () => {

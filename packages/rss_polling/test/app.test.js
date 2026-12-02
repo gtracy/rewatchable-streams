@@ -166,6 +166,42 @@ describe('packages/rss_polling/app.js', () => {
     );
   });
 
+  it('falls back to PODCAST_MOVIES_TABLE and then "podcast_movies" when DYNAMO_PODCAST_MOVIES_TABLE is unset', async () => {
+    delete process.env.DYNAMO_PODCAST_MOVIES_TABLE;
+    process.env.PODCAST_MOVIES_TABLE = 'fallback-podcast-movies';
+
+    const episode = makeEpisode();
+    parseURLSpy.mockResolvedValue({ items: [episode] });
+    ddbMock.on(GetCommand).resolves({});
+    ddbMock.on(PutCommand).resolves({});
+    axiosGetSpy
+      .mockResolvedValueOnce({
+        data: { results: [{ id: 11, original_language: 'en', original_title: 'Star Wars', popularity: 100 }] },
+      })
+      .mockResolvedValueOnce({ data: sampleMovieDetails });
+
+    await app.handler({});
+
+    expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.TableName).toBe('fallback-podcast-movies');
+    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe('fallback-podcast-movies');
+
+    ddbMock.reset();
+    delete process.env.PODCAST_MOVIES_TABLE;
+    parseURLSpy.mockResolvedValue({ items: [episode] });
+    ddbMock.on(GetCommand).resolves({});
+    ddbMock.on(PutCommand).resolves({});
+    axiosGetSpy
+      .mockResolvedValueOnce({
+        data: { results: [{ id: 11, original_language: 'en', original_title: 'Star Wars', popularity: 100 }] },
+      })
+      .mockResolvedValueOnce({ data: sampleMovieDetails });
+
+    await app.handler({});
+
+    expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.TableName).toBe('podcast_movies');
+    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe('podcast_movies');
+  });
+
   it('skips episodes whose title cannot be parsed', async () => {
     parseURLSpy.mockResolvedValue({
       items: [makeEpisode({ title: 'Mailbag Special Without Movie Title', guid: 'guid-no-title' })],
