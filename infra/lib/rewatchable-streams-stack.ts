@@ -329,7 +329,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
         '@aws-sdk/client-s3',
         '@aws-sdk/lib-dynamodb',
       ],
-      target: 'node22',
+      target: 'node24',
       ...(isImportMode ? {} : { banner: '// managed-by-cdk' }),
     };
 
@@ -337,7 +337,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
     this.rssPollingFunction = new nodejs.NodejsFunction(this, 'RssPollingFunction', {
       functionName: 'rewatchables-rss-polling',
       description: 'Polls The Rewatchables RSS feed and stores new movie episodes in DynamoDB',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_24_X,
       projectRoot: repoRoot,
       depsLockFilePath: path.join(repoRoot, 'packages/rss_polling/package-lock.json'),
       entry: path.join(repoRoot, 'packages/rss_polling/app-lambda.js'),
@@ -359,7 +359,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
     this.streamFetchFunction = new nodejs.NodejsFunction(this, 'StreamFetchFunction', {
       functionName: 'rewatchables-stream-fetch',
       description: 'Fetches streaming availability for newly inserted podcast_movies records',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_24_X,
       projectRoot: repoRoot,
       depsLockFilePath: path.join(repoRoot, 'packages/streams_fetch/package-lock.json'),
       entry: path.join(repoRoot, 'packages/streams_fetch/app-lambda.js'),
@@ -381,7 +381,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
     this.streamRefreshFunction = new nodejs.NodejsFunction(this, 'StreamRefreshFunction', {
       functionName: 'rewatchables-stream-refresh',
       description: 'Refreshes streaming availability for the oldest movie_streams records',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_24_X,
       projectRoot: repoRoot,
       depsLockFilePath: path.join(repoRoot, 'packages/streams_refresh/package-lock.json'),
       entry: path.join(repoRoot, 'packages/streams_refresh/app-lambda.js'),
@@ -406,7 +406,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
     this.buildJsonFunction = new nodejs.NodejsFunction(this, 'BuildJsonFunction', {
       functionName: 'rewatchables-build-JSON',
       description: 'Generates JSON data for rewatchable streams website',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_24_X,
       projectRoot: repoRoot,
       depsLockFilePath: path.join(repoRoot, 'packages/www_job/package-lock.json'),
       entry: path.join(repoRoot, 'packages/www_job/app-lambda.js'),
@@ -431,7 +431,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
     this.fetchUrlFunction = new nodejs.NodejsFunction(this, 'FetchUrlFunction', {
       functionName: 'rewatchables-fetch_url',
       description: 'Generates signed URLs for podcast data JSON file',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_24_X,
       projectRoot: repoRoot,
       depsLockFilePath: path.join(repoRoot, 'packages/fetch_url/package-lock.json'),
       entry: path.join(repoRoot, 'packages/fetch_url/app-lambda.js'),
