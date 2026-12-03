@@ -90,7 +90,7 @@ External dependencies:
 
 ### Prerequisites
 
-- Node.js 22+ and npm
+- Node.js 24+ and npm
 - Docker (for DynamoDB Local)
 - AWS CLI (for deployment)
 

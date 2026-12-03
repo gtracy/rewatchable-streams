@@ -227,13 +227,13 @@ describe('RewatchableStreamsStack', () => {
       });
     });
 
-    it('configures all 5 Node.js 22 Lambda functions with corrected timeouts, memory sizes, and SSM parameters', () => {
+    it('configures all 5 Node.js 24 Lambda functions with corrected timeouts, memory sizes, and SSM parameters', () => {
       normalTemplate.resourceCountIs('AWS::Lambda::Function', 5);
 
       // 1. rewatchables-rss-polling (300s, 256MB, both DYNAMO_PODCAST_MOVIES_TABLE and PODCAST_MOVIES_TABLE)
       normalTemplate.hasResourceProperties('AWS::Lambda::Function', {
         FunctionName: 'rewatchables-rss-polling',
-        Runtime: 'nodejs22.x',
+        Runtime: 'nodejs24.x',
         MemorySize: 256,
         Timeout: 300,
         Environment: {
@@ -249,7 +249,7 @@ describe('RewatchableStreamsStack', () => {
       // 2. rewatchables-stream-fetch (30s timeout fix, 128MB, MOTN key from SSM, async build-JSON trigger)
       normalTemplate.hasResourceProperties('AWS::Lambda::Function', {
         FunctionName: 'rewatchables-stream-fetch',
-        Runtime: 'nodejs22.x',
+        Runtime: 'nodejs24.x',
         MemorySize: 128,
         Timeout: 30,
         Environment: {
@@ -265,7 +265,7 @@ describe('RewatchableStreamsStack', () => {
       // 3. rewatchables-stream-refresh (180s, 128MB, MOTN key wired from SSM, daily batch=25, pacing=500ms, reserve=25)
       normalTemplate.hasResourceProperties('AWS::Lambda::Function', {
         FunctionName: 'rewatchables-stream-refresh',
-        Runtime: 'nodejs22.x',
+        Runtime: 'nodejs24.x',
         MemorySize: 128,
         Timeout: 180,
         Environment: {
@@ -284,7 +284,7 @@ describe('RewatchableStreamsStack', () => {
       // 4. rewatchables-build-JSON (300s timeout fix, 512MB, CLOUDFRONT_DISTRIBUTION_ID)
       normalTemplate.hasResourceProperties('AWS::Lambda::Function', {
         FunctionName: 'rewatchables-build-JSON',
-        Runtime: 'nodejs22.x',
+        Runtime: 'nodejs24.x',
         MemorySize: 512,
         Timeout: 300,
         Environment: {
@@ -303,7 +303,7 @@ describe('RewatchableStreamsStack', () => {
       // 5. rewatchables-fetch_url (30s, 128MB)
       normalTemplate.hasResourceProperties('AWS::Lambda::Function', {
         FunctionName: 'rewatchables-fetch_url',
-        Runtime: 'nodejs22.x',
+        Runtime: 'nodejs24.x',
         MemorySize: 128,
         Timeout: 30,
         Environment: {
