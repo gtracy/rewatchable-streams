@@ -15,7 +15,7 @@ const logger = require('pino')(config.getLogConfig());
 
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, PutCommand, GetCommand } = require("@aws-sdk/lib-dynamodb");
-const { extractMovieTitle } = require('./title');
+const { extractMovieTitle, isNonMovieEpisode } = require('./title');
 
 const TMDB_API_BASE_URL = 'https://api.themoviedb.org/3/search/movie';
 const AXIOS_REQUEST_OPTIONS = {
@@ -80,8 +80,14 @@ exports.handler = async (event) => {
           continue;
         }
 
-        const movieTitle = extractMovieTitle(episode.title, logger);
-        if( !movieTitle ) {
+        const movieTitle = extractMovieTitle(episode.title);
+        if (!movieTitle) {
+          if (isNonMovieEpisode(episode.title)) {
+            logger.debug({ podGuid: episode.guid, podTitle: episode.title }, 'Skipping non-movie episode');
+          } else {
+            logger.warn({ podGuid: episode.guid, podTitle: episode.title }, 'Skipping episode with unparseable movie title');
+          }
+          skip_count++;
           continue;
         }
 

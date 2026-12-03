@@ -7,8 +7,23 @@
 // `log` is optional: app.js passes its pino logger; when omitted, logging
 // is silent so tests stay quiet.
 
+const NON_MOVIE_EPISODE_PATTERNS = [
+  /\bmailbag\b/i,
+];
+
+function isNonMovieEpisode(str) {
+  if (typeof str !== 'string') {
+    return false;
+  }
+  return NON_MOVIE_EPISODE_PATTERNS.some((pattern) => pattern.test(str));
+}
+
 function extractMovieTitle(str, log) {
-  const logger = log || { debug: () => {}, error: () => {} };
+  const logger = log || { debug: () => {}, warn: () => {}, error: () => {} };
+  if (typeof str !== 'string') {
+    logger.warn({ title: str }, 'Missing movie title');
+    return null;
+  }
   const regex = /['\u2018\u2019\u0022\u201C\u201d](.*?)['\u2018\u2019\u0022\u201C\u201d]/;
   const match = str.match(regex);
   if( match ) {
@@ -35,10 +50,13 @@ function extractMovieTitle(str, log) {
     return 'The Omen';
   } else if( str === "Miami Vice: Calderone’s Return (Part 1 + 2)" ) {
     return 'Miami Vice';
-} else {
-    logger.error({ title: str }, 'Missing movie title');
+  } else if( isNonMovieEpisode(str) ) {
+    logger.debug({ title: str }, 'Skipping non-movie episode');
+    return null;
+  } else {
+    logger.warn({ title: str }, 'Missing movie title');
     return null;
   }
 }
 
-module.exports = { extractMovieTitle };
+module.exports = { extractMovieTitle, isNonMovieEpisode };
