@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'module';
 import { mockClient } from 'aws-sdk-client-mock';
-import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 const require = createRequire(import.meta.url);
 
@@ -35,7 +35,13 @@ require.cache[streamingAvailabilityPath] = {
 process.env.LOG_LEVEL = 'silent';
 
 const fixtures = require('../../test/fixtures');
-const { fetchStream, filterServices, logger } = require('../streams');
+const {
+  fetchStream,
+  filterServices,
+  isRateLimitError,
+  parseQuotaRemaining,
+  logger,
+} = require('../streams');
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
 const sampleShowDetails = fixtures.loadSample('streamingDetails.json');
@@ -80,8 +86,13 @@ describe('utils/streams.js fetchStream', () => {
     mockGetShow.mockResolvedValue(showWithStreams);
     ddbMock.on(PutCommand).resolves({});
 
-    await fetchStream(115);
+    const result = await fetchStream(115);
 
+    expect(result).toEqual({
+      ok: true,
+      rateLimited: false,
+      quotaRemaining: null,
+    });
     expect(configCalls).toEqual([{ apiKey: 'test-motn-key' }]);
     expect(clientCalls).toHaveLength(1);
     expect(mockGetShow).toHaveBeenCalledWith({ id: 'movie/115' });
@@ -99,10 +110,13 @@ describe('utils/streams.js fetchStream', () => {
       releaseYear: sampleShowDetails.releaseYear,
       directors: sampleShowDetails.directors,
       cast: sampleShowDetails.cast,
+      genres: sampleShowDetails.genres,
+      runtime: sampleShowDetails.runtime,
       imageSet: sampleShowDetails.imageSet.verticalPoster.w240,
       gsi_pk: 'ALL_MOVIES',
+      refresh_status: 'ok',
     });
-    expect(putInput.Item.last_updated).toBeTruthy();
+    expect(putInput.Item.last_updated).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(putInput.Item.streamingOptions).toHaveLength(2);
     const appleOption = putInput.Item.streamingOptions.find((s) => s.service.id === 'apple');
     expect(appleOption.type).toBe('rent');
@@ -110,57 +124,160 @@ describe('utils/streams.js fetchStream', () => {
     expect(netflixOption.type).toBe('subscription');
   });
 
-  it('skips DynamoDB PutCommand when US streaming options are absent or empty to avoid clobbering existing streams', async () => {
-    const warnSpy = vi.spyOn(logger, 'warn');
-    const showWithoutUS = {
-      ...sampleShowDetails,
-      streamingOptions: {
-        gb: [sampleStreamEntry],
+  it('extracts RapidAPI remaining quota via post middleware when supported by showsApi', async () => {
+    const fakeHeaders = new Headers({
+      'x-ratelimit-requests-remaining': '742',
+    });
+    const fakeStreamingClient = () => ({
+      showsApi: {
+        withPostMiddleware(postFn) {
+          return {
+            async getShow(args) {
+              await postFn({ response: { headers: fakeHeaders } });
+              return {
+                ...sampleShowDetails,
+                streamingOptions: { us: [sampleStreamEntry] },
+              };
+            },
+          };
+        },
       },
-    };
-    mockGetShow.mockResolvedValueOnce(showWithoutUS);
-    mockGetShow.mockResolvedValueOnce({
-      ...sampleShowDetails,
-      streamingOptions: { us: [] },
     });
     ddbMock.on(PutCommand).resolves({});
 
-    await fetchStream(115);
-    await fetchStream(116);
+    const result = await fetchStream(115, { createStreamingClient: fakeStreamingClient });
 
-    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
-    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({
+      ok: true,
+      rateLimited: false,
+      quotaRemaining: 742,
+    });
   });
 
-  it('catches streaming API errors with sanitized pino context without throwing or writing to DynamoDB', async () => {
-    const errorSpy = vi.spyOn(logger, 'error');
-    const apiErr = new Error('429 Too Many Requests');
-    apiErr.response = { status: 429, headers: { authorization: 'Bearer secret-token' } };
-    mockGetShow.mockRejectedValue(apiErr);
+  it('falls back to MOVIE_STREAMS_TABLE when DYNAMO_MOVIE_STREAMS_TABLE is unset', async () => {
+    delete process.env.DYNAMO_MOVIE_STREAMS_TABLE;
+    process.env.MOVIE_STREAMS_TABLE = 'fallback-movie-streams';
+    mockGetShow.mockResolvedValue({
+      ...sampleShowDetails,
+      streamingOptions: { us: [sampleStreamEntry] },
+    });
+    ddbMock.on(PutCommand).resolves({});
 
-    await expect(fetchStream(115)).resolves.toBeUndefined();
+    const result = await fetchStream(115);
+
+    expect(result.ok).toBe(true);
+    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe(
+      'fallback-movie-streams'
+    );
+  });
+
+  it('saves empty streamingOptions and advances last_updated when US streaming options are absent or empty on a valid show', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn');
+    mockGetShow
+      .mockResolvedValueOnce({
+        ...sampleShowDetails,
+        streamingOptions: { gb: [sampleStreamEntry] },
+      })
+      .mockResolvedValueOnce({
+        ...sampleShowDetails,
+        streamingOptions: { us: [] },
+      });
+    ddbMock.on(PutCommand).resolves({});
+
+    const res1 = await fetchStream(115);
+    const res2 = await fetchStream(116);
+
+    expect(res1.ok).toBe(true);
+    expect(res2.ok).toBe(true);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    const putCalls = ddbMock.commandCalls(PutCommand);
+    expect(putCalls).toHaveLength(2);
+    expect(putCalls[0].args[0].input.Item.tmdb_id).toBe(115);
+    expect(putCalls[0].args[0].input.Item.streamingOptions).toEqual([]);
+    expect(putCalls[0].args[0].input.Item.last_updated).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(putCalls[1].args[0].input.Item.tmdb_id).toBe(116);
+    expect(putCalls[1].args[0].input.Item.streamingOptions).toEqual([]);
+  });
+
+  it('catches 429 rate-limit errors with sanitized pino logs, bumps last_updated keyed by numeric tmdb_id, and returns rateLimited=true', async () => {
+    const errorSpy = vi.spyOn(logger, 'error');
+    const apiErr = new Error('Response returned an error code');
+    apiErr.name = 'ResponseError';
+    apiErr.response = {
+      status: 429,
+      headers: new Headers({
+        authorization: 'Bearer secret-token',
+        'x-rapidapi-key': 'super-secret-motn-key',
+        'retry-after': '60',
+        'x-ratelimit-requests-remaining': '0',
+      }),
+    };
+    mockGetShow.mockRejectedValue(apiErr);
+    ddbMock.on(UpdateCommand).resolves({});
+
+    const result = await fetchStream(115);
+
+    expect(result).toEqual({
+      ok: false,
+      rateLimited: true,
+      retryAfter: '60',
+      quotaRemaining: 0,
+      statusCode: 429,
+      errorMessage: 'HTTP 429: Response returned an error code',
+    });
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+
+    // Must key UpdateCommand by numeric tmdb_id (the actual partition key) with attribute_exists guard
+    const updateCalls = ddbMock.commandCalls(UpdateCommand);
+    expect(updateCalls).toHaveLength(1);
+    const updateInput = updateCalls[0].args[0].input;
+    expect(updateInput.TableName).toBe('test-movie-streams');
+    expect(updateInput.Key).toEqual({ tmdb_id: 115 });
+    expect(updateInput.ConditionExpression).toBe('attribute_exists(tmdb_id)');
+    expect(updateInput.ExpressionAttributeValues[':st']).toBe('failed');
+    expect(updateInput.ExpressionAttributeValues[':pk']).toBe('ALL_MOVIES');
+    expect(updateInput.ExpressionAttributeValues[':lu']).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(updateInput.ExpressionAttributeValues[':err']).toContain('HTTP 429');
+
     expect(errorSpy).toHaveBeenCalledWith(
       {
         tmdbId: 115,
-        errorName: 'Error',
-        errorMessage: '429 Too Many Requests',
+        errorName: 'ResponseError',
+        errorMessage: 'Response returned an error code',
         statusCode: 429,
       },
       'Error fetching streaming details'
     );
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('secret-token');
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('super-secret-motn-key');
   });
 
-  it('catches DynamoDB PutCommand errors without throwing', async () => {
+  it('ignores ConditionalCheckFailedException when marking failure for a brand-new movie not yet in movie_streams', async () => {
+    const condErr = new Error('The conditional request failed');
+    condErr.name = 'ConditionalCheckFailedException';
+    mockGetShow.mockRejectedValue(new Error('404 Not Found'));
+    ddbMock.on(UpdateCommand).rejects(condErr);
+
+    const result = await fetchStream(99999);
+
+    expect(result.ok).toBe(false);
+    expect(result.rateLimited).toBe(false);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
+  });
+
+  it('catches DynamoDB PutCommand errors without throwing or issuing UpdateCommand', async () => {
     mockGetShow.mockResolvedValue({
       ...sampleShowDetails,
       streamingOptions: { us: [sampleStreamEntry] },
     });
     ddbMock.on(PutCommand).rejects(new Error('DynamoDB write failed'));
 
-    await expect(fetchStream(115)).resolves.toBeUndefined();
+    const result = await fetchStream(115);
+
+    expect(result.ok).toBe(false);
+    expect(result.rateLimited).toBe(false);
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 
   it('safely handles API responses missing imageSet when US streaming options exist', async () => {
@@ -172,7 +289,9 @@ describe('utils/streams.js fetchStream', () => {
     });
     ddbMock.on(PutCommand).resolves({});
 
-    await expect(fetchStream(115)).resolves.toBeUndefined();
+    const result = await fetchStream(115);
+
+    expect(result.ok).toBe(true);
     const putCalls = ddbMock.commandCalls(PutCommand);
     expect(putCalls).toHaveLength(1);
     expect(putCalls[0].args[0].input.Item.imageSet).toBeUndefined();
@@ -180,48 +299,53 @@ describe('utils/streams.js fetchStream', () => {
     expect(putCalls[0].args[0].input.Item.tmdb_id).toBe(115);
   });
 
-  it('safely handles API responses with null streamingOptions without writing to DynamoDB', async () => {
+  it('safely handles API responses with null streamingOptions without clobbering PutCommand and advances queue via UpdateCommand', async () => {
     mockGetShow.mockResolvedValue({
       id: '266',
       title: 'Partial Payload',
       imageSet: null,
       streamingOptions: null,
     });
-    ddbMock.on(PutCommand).resolves({});
+    ddbMock.on(UpdateCommand).resolves({});
 
-    await expect(fetchStream(115)).resolves.toBeUndefined();
+    const result = await fetchStream(115);
+
+    expect(result.ok).toBe(false);
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(UpdateCommand)[0].args[0].input.Key).toEqual({ tmdb_id: 115 });
   });
 
-  it('safely handles null API response without writing to DynamoDB', async () => {
+  it('safely handles null API response without PutCommand and advances queue via UpdateCommand', async () => {
     mockGetShow.mockResolvedValue(null);
+    ddbMock.on(UpdateCommand).resolves({});
 
-    await expect(fetchStream(115)).resolves.toBeUndefined();
+    const result = await fetchStream(115);
+
+    expect(result.ok).toBe(false);
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(UpdateCommand)[0].args[0].input.Key).toEqual({ tmdb_id: 115 });
+  });
+});
+
+describe('utils/streams.js helpers (isRateLimitError, parseQuotaRemaining)', () => {
+  it('detects 429 status codes across fetch ResponseError, axios, AWS SDK, and message text', () => {
+    expect(isRateLimitError(null)).toBe(false);
+    expect(isRateLimitError({ status: 429 })).toBe(true);
+    expect(isRateLimitError({ statusCode: 429 })).toBe(true);
+    expect(isRateLimitError({ response: { status: 429 } })).toBe(true);
+    expect(isRateLimitError({ $metadata: { httpStatusCode: 429 } })).toBe(true);
+    expect(isRateLimitError(new Error('Too Many Requests'))).toBe(true);
+    expect(isRateLimitError(new Error('Monthly quota exceeded'))).toBe(true);
+    expect(isRateLimitError(new Error('404 Not Found'))).toBe(false);
   });
 
-  it('falls back to MOVIE_STREAMS_TABLE and then "movie_streams" when DYNAMO_MOVIE_STREAMS_TABLE is unset', async () => {
-    delete process.env.DYNAMO_MOVIE_STREAMS_TABLE;
-    process.env.MOVIE_STREAMS_TABLE = 'fallback-movie-streams';
-    mockGetShow.mockResolvedValue({
-      ...sampleShowDetails,
-      streamingOptions: { us: [sampleStreamEntry] },
-    });
-    ddbMock.on(PutCommand).resolves({});
-
-    await fetchStream(115);
-    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe('fallback-movie-streams');
-
-    ddbMock.reset();
-    delete process.env.MOVIE_STREAMS_TABLE;
-    mockGetShow.mockResolvedValue({
-      ...sampleShowDetails,
-      streamingOptions: { us: [sampleStreamEntry] },
-    });
-    ddbMock.on(PutCommand).resolves({});
-
-    await fetchStream(115);
-    expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe('movie_streams');
+  it('parses remaining quota from both Fetch Headers and plain header objects', () => {
+    expect(parseQuotaRemaining(null)).toBeNull();
+    expect(parseQuotaRemaining(new Headers({ 'X-RateLimit-Requests-Remaining': '128' }))).toBe(128);
+    expect(parseQuotaRemaining({ 'x-ratelimit-remaining': '15' })).toBe(15);
+    expect(parseQuotaRemaining({ 'x-ratelimit-remaining': 'not-a-number' })).toBeNull();
   });
 });
 

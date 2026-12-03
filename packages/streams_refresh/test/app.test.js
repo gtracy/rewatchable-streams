@@ -7,12 +7,16 @@ const require = createRequire(import.meta.url);
 
 // Stub utils/streams before loading app.js.
 const mockFetchStream = vi.fn();
+const mockIsRateLimitError = vi.fn((err) => err?.status === 429);
 const utilsStreamsPath = require.resolve('../../../utils/streams');
 require.cache[utilsStreamsPath] = {
   id: utilsStreamsPath,
   filename: utilsStreamsPath,
   loaded: true,
-  exports: { fetchStream: mockFetchStream },
+  exports: {
+    fetchStream: mockFetchStream,
+    isRateLimitError: mockIsRateLimitError,
+  },
 };
 
 process.env.LOG_LEVEL = 'silent';
@@ -59,6 +63,18 @@ describe('packages/streams_refresh/app.js getOldestMovieStreams', () => {
     });
   });
 
+  it('falls back to MOVIE_STREAMS_TABLE when DYNAMO_MOVIE_STREAMS_TABLE is unset', async () => {
+    delete process.env.DYNAMO_MOVIE_STREAMS_TABLE;
+    process.env.MOVIE_STREAMS_TABLE = 'fallback-movie-streams';
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    await app.getOldestMovieStreams(5);
+
+    expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input.TableName).toBe(
+      'fallback-movie-streams'
+    );
+  });
+
   it('returns an empty array when DynamoDB returns no Items field', async () => {
     ddbMock.on(QueryCommand).resolves({});
 
@@ -72,22 +88,6 @@ describe('packages/streams_refresh/app.js getOldestMovieStreams', () => {
 
     await expect(app.getOldestMovieStreams(5)).rejects.toThrow('Index not found');
   });
-
-  it('falls back to MOVIE_STREAMS_TABLE and then "movie_streams" when DYNAMO_MOVIE_STREAMS_TABLE is unset', async () => {
-    delete process.env.DYNAMO_MOVIE_STREAMS_TABLE;
-    process.env.MOVIE_STREAMS_TABLE = 'fallback-movie-streams';
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-    await app.getOldestMovieStreams(3);
-    expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input.TableName).toBe('fallback-movie-streams');
-
-    ddbMock.reset();
-    delete process.env.MOVIE_STREAMS_TABLE;
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-    await app.getOldestMovieStreams(3);
-    expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input.TableName).toBe('movie_streams');
-  });
 });
 
 describe('packages/streams_refresh/app.js handler', () => {
@@ -96,9 +96,11 @@ describe('packages/streams_refresh/app.js handler', () => {
   beforeEach(() => {
     ddbMock.reset();
     mockFetchStream.mockReset();
-    mockFetchStream.mockResolvedValue(undefined);
+    mockFetchStream.mockResolvedValue({ ok: true, rateLimited: false, quotaRemaining: 500 });
     process.env.DYNAMO_MOVIE_STREAMS_TABLE = 'test-movie-streams';
+    process.env.STREAM_REFRESH_PACING_MS = '0';
     delete process.env.STREAM_REFRESH_LIMIT;
+    delete process.env.STREAM_REFRESH_QUOTA_RESERVE;
   });
 
   afterEach(() => {
@@ -106,7 +108,7 @@ describe('packages/streams_refresh/app.js handler', () => {
     process.env = { ...originalEnv };
   });
 
-  it('refreshes oldest movies using default limit of 5', async () => {
+  it('refreshes oldest movies using default limit of 5 and returns execution metrics', async () => {
     ddbMock.on(QueryCommand).resolves({
       Items: [
         { tmdb_id: 11, title: 'Star Wars', last_updated: '2025-01-01T00:00:00.000Z' },
@@ -114,23 +116,31 @@ describe('packages/streams_refresh/app.js handler', () => {
       ],
     });
 
-    await app.handler({}, {});
+    const metrics = await app.handler({}, {});
 
     const queryCalls = ddbMock.commandCalls(QueryCommand);
     expect(queryCalls).toHaveLength(1);
     expect(queryCalls[0].args[0].input.Limit).toBe(5);
     expect(mockFetchStream.mock.calls).toEqual([[11], [680]]);
+    expect(metrics).toEqual({
+      movies_examined: 2,
+      movies_updated: 2,
+      movies_failed: 0,
+      rate_limited: false,
+      quota_low: false,
+      api_quota_remaining: 500,
+    });
   });
 
   it('uses STREAM_REFRESH_LIMIT env var parsed as integer when provided', async () => {
-    process.env.STREAM_REFRESH_LIMIT = '15';
+    process.env.STREAM_REFRESH_LIMIT = '25';
     ddbMock.on(QueryCommand).resolves({ Items: [] });
 
     await app.handler({}, {});
 
     const queryCalls = ddbMock.commandCalls(QueryCommand);
     expect(queryCalls).toHaveLength(1);
-    expect(queryCalls[0].args[0].input.Limit).toBe(15);
+    expect(queryCalls[0].args[0].input.Limit).toBe(25);
     expect(mockFetchStream).not.toHaveBeenCalled();
   });
 
@@ -162,25 +172,143 @@ describe('packages/streams_refresh/app.js handler', () => {
     }
   );
 
-  it('catches DynamoDB query errors without throwing', async () => {
-    ddbMock.on(QueryCommand).rejects(new Error('DynamoDB unavailable'));
+  it('stops the batch cleanly on a 429 rate-limit response without fetching remaining movies', async () => {
+    ddbMock.on(QueryCommand).resolves({
+      Items: [
+        { tmdb_id: 11, title: 'Star Wars' },
+        { tmdb_id: 115, title: 'The Big Lebowski' },
+        { tmdb_id: 680, title: 'Pulp Fiction' },
+      ],
+    });
+    mockFetchStream.mockResolvedValueOnce({
+      ok: false,
+      rateLimited: true,
+      retryAfter: '60',
+      quotaRemaining: 0,
+    });
 
-    await expect(app.handler({}, {})).resolves.toBeUndefined();
-    expect(mockFetchStream).not.toHaveBeenCalled();
+    const metrics = await app.handler({}, {});
+
+    expect(mockFetchStream).toHaveBeenCalledTimes(1);
+    expect(metrics).toEqual({
+      movies_examined: 1,
+      movies_updated: 0,
+      movies_failed: 1,
+      rate_limited: true,
+      quota_low: false,
+      api_quota_remaining: 0,
+    });
   });
 
-  it('catches fetchStream errors without throwing', async () => {
+  it('continues processing remaining movies when a non-rate-limit failure occurs', async () => {
+    ddbMock.on(QueryCommand).resolves({
+      Items: [
+        { tmdb_id: 11, title: 'Missing Movie' },
+        { tmdb_id: 115, title: 'The Big Lebowski' },
+      ],
+    });
+    mockFetchStream
+      .mockResolvedValueOnce({ ok: false, rateLimited: false, quotaRemaining: 499 })
+      .mockResolvedValueOnce({ ok: true, rateLimited: false, quotaRemaining: 498 });
+
+    const metrics = await app.handler({}, {});
+
+    expect(mockFetchStream).toHaveBeenCalledTimes(2);
+    expect(metrics).toEqual({
+      movies_examined: 2,
+      movies_updated: 1,
+      movies_failed: 1,
+      rate_limited: false,
+      quota_low: false,
+      api_quota_remaining: 498,
+    });
+  });
+
+  it('stops batch early when remaining API quota reaches STREAM_REFRESH_QUOTA_RESERVE', async () => {
+    process.env.STREAM_REFRESH_QUOTA_RESERVE = '25';
+    ddbMock.on(QueryCommand).resolves({
+      Items: [
+        { tmdb_id: 11, title: 'Star Wars' },
+        { tmdb_id: 115, title: 'The Big Lebowski' },
+        { tmdb_id: 680, title: 'Pulp Fiction' },
+      ],
+    });
+    mockFetchStream
+      .mockResolvedValueOnce({ ok: true, rateLimited: false, quotaRemaining: 26 })
+      .mockResolvedValueOnce({ ok: true, rateLimited: false, quotaRemaining: 25 });
+
+    const metrics = await app.handler({}, {});
+
+    expect(mockFetchStream).toHaveBeenCalledTimes(2);
+    expect(metrics).toEqual({
+      movies_examined: 2,
+      movies_updated: 2,
+      movies_failed: 0,
+      rate_limited: false,
+      quota_low: true,
+      api_quota_remaining: 25,
+    });
+  });
+
+  it('paces fetches according to STREAM_REFRESH_PACING_MS', async () => {
+    process.env.STREAM_REFRESH_PACING_MS = '60';
     ddbMock.on(QueryCommand).resolves({
       Items: [
         { tmdb_id: 11, title: 'Star Wars' },
         { tmdb_id: 115, title: 'The Big Lebowski' },
       ],
     });
-    mockFetchStream.mockRejectedValueOnce(new Error('API error'));
 
-    await expect(app.handler({}, {})).resolves.toBeUndefined();
+    const start = Date.now();
+    await app.handler({}, {});
+    const elapsed = Date.now() - start;
+
+    expect(mockFetchStream).toHaveBeenCalledTimes(2);
+    expect(elapsed).toBeGreaterThanOrEqual(50);
+  });
+
+  it('skips records with invalid tmdb_id and processes valid ones', async () => {
+    ddbMock.on(QueryCommand).resolves({
+      Items: [
+        { title: 'Missing ID' },
+        { tmdb_id: -5, title: 'Negative ID' },
+        { tmdb_id: 680, title: 'Pulp Fiction' },
+      ],
+    });
+
+    const metrics = await app.handler({}, {});
+
     expect(mockFetchStream).toHaveBeenCalledTimes(1);
-    expect(mockFetchStream).toHaveBeenCalledWith(11);
+    expect(mockFetchStream).toHaveBeenCalledWith(680);
+    expect(metrics.movies_examined).toBe(1);
+    expect(metrics.movies_updated).toBe(1);
+  });
+
+  it('catches DynamoDB query errors without throwing', async () => {
+    ddbMock.on(QueryCommand).rejects(new Error('DynamoDB unavailable'));
+
+    const metrics = await app.handler({}, {});
+
+    expect(mockFetchStream).not.toHaveBeenCalled();
+    expect(metrics.movies_examined).toBe(0);
+  });
+
+  it('catches unexpected fetchStream rejections without aborting non-rate-limited items', async () => {
+    ddbMock.on(QueryCommand).resolves({
+      Items: [
+        { tmdb_id: 11, title: 'Star Wars' },
+        { tmdb_id: 115, title: 'The Big Lebowski' },
+      ],
+    });
+    mockFetchStream
+      .mockRejectedValueOnce(new Error('Unexpected SDK throw'))
+      .mockResolvedValueOnce({ ok: true, rateLimited: false, quotaRemaining: 400 });
+
+    const metrics = await app.handler({}, {});
+
+    expect(mockFetchStream).toHaveBeenCalledTimes(2);
+    expect(metrics.movies_failed).toBe(1);
+    expect(metrics.movies_updated).toBe(1);
   });
 });
 

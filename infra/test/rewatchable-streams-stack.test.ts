@@ -246,7 +246,7 @@ describe('RewatchableStreamsStack', () => {
         },
       });
 
-      // 2. rewatchables-stream-fetch (30s timeout fix, 128MB, MOTN key from SSM)
+      // 2. rewatchables-stream-fetch (30s timeout fix, 128MB, MOTN key from SSM, async build-JSON trigger)
       normalTemplate.hasResourceProperties('AWS::Lambda::Function', {
         FunctionName: 'rewatchables-stream-fetch',
         Runtime: 'nodejs22.x',
@@ -257,11 +257,12 @@ describe('RewatchableStreamsStack', () => {
             NODE_ENV: 'prod',
             DYNAMO_MOVIE_STREAMS_TABLE: Match.anyValue(),
             MOVIE_OF_THE_NIGHT_API_KEY: Match.anyValue(),
+            BUILD_JSON_FUNCTION_NAME: 'rewatchables-build-JSON',
           }),
         },
       });
 
-      // 3. rewatchables-stream-refresh (180s, 128MB, MOTN key wired from SSM, STREAM_REFRESH_LIMIT=1)
+      // 3. rewatchables-stream-refresh (180s, 128MB, MOTN key wired from SSM, daily batch=25, pacing=500ms, reserve=25)
       normalTemplate.hasResourceProperties('AWS::Lambda::Function', {
         FunctionName: 'rewatchables-stream-refresh',
         Runtime: 'nodejs22.x',
@@ -271,8 +272,11 @@ describe('RewatchableStreamsStack', () => {
           Variables: Match.objectLike({
             NODE_ENV: 'prod',
             DYNAMO_MOVIE_STREAMS_TABLE: Match.anyValue(),
+            MOVIE_STREAMS_TABLE: Match.anyValue(),
             MOVIE_OF_THE_NIGHT_API_KEY: Match.anyValue(),
-            STREAM_REFRESH_LIMIT: '1',
+            STREAM_REFRESH_LIMIT: '25',
+            STREAM_REFRESH_PACING_MS: '500',
+            STREAM_REFRESH_QUOTA_RESERVE: '25',
           }),
         },
       });
@@ -313,16 +317,27 @@ describe('RewatchableStreamsStack', () => {
       });
     });
 
-    it('schedules only rewatchables-rss-polling via EventBridge and leaves rewatchables-stream-refresh unscheduled', () => {
-      normalTemplate.resourceCountIs('AWS::Events::Rule', 1);
+    it('schedules rss-polling hourly, stream-refresh daily (09:15 UTC), and build-JSON daily (09:25 UTC) via EventBridge', () => {
+      normalTemplate.resourceCountIs('AWS::Events::Rule', 3);
       normalTemplate.hasResourceProperties('AWS::Events::Rule', {
         Name: 'rewatchables-rss-polling-hourly',
         ScheduleExpression: 'cron(2 * * * ? *)',
+        State: 'ENABLED',
+      });
+      normalTemplate.hasResourceProperties('AWS::Events::Rule', {
+        Name: 'rewatchables-stream-refresh-daily',
+        ScheduleExpression: 'cron(15 9 * * ? *)',
+        State: 'ENABLED',
+      });
+      normalTemplate.hasResourceProperties('AWS::Events::Rule', {
+        Name: 'rewatchables-build-json-daily',
+        ScheduleExpression: 'cron(25 9 * * ? *)',
+        State: 'ENABLED',
       });
     });
 
-    it('configures DynamoDB Stream event sources with bounded retries for stream-fetch and build-JSON', () => {
-      normalTemplate.resourceCountIs('AWS::Lambda::EventSourceMapping', 2);
+    it('configures only podcast_movies DynamoDB Stream for stream-fetch and decouples build-JSON from movie_streams stream', () => {
+      normalTemplate.resourceCountIs('AWS::Lambda::EventSourceMapping', 1);
 
       normalTemplate.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
         StartingPosition: 'LATEST',
@@ -332,10 +347,16 @@ describe('RewatchableStreamsStack', () => {
         BisectBatchOnFunctionError: true,
       });
 
-      normalTemplate.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
-        StartingPosition: 'LATEST',
-        BatchSize: 100,
-        MaximumRetryAttempts: 2,
+      // stream-fetch is granted least-privilege lambda:InvokeFunction on build-JSON
+      normalTemplate.hasResourceProperties('AWS::IAM::Policy', {
+        PolicyDocument: {
+          Statement: Match.arrayWith([
+            Match.objectLike({
+              Effect: 'Allow',
+              Action: 'lambda:InvokeFunction',
+            }),
+          ]),
+        },
       });
     });
 
