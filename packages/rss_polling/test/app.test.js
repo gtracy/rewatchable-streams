@@ -33,7 +33,9 @@ describe('packages/rss_polling/app.js', () => {
   let parseURLSpy;
   let axiosGetSpy;
   let consoleLogSpy;
+  let loggerDebugSpy;
   let loggerInfoSpy;
+  let loggerWarnSpy;
   let loggerErrorSpy;
 
   beforeEach(() => {
@@ -43,7 +45,9 @@ describe('packages/rss_polling/app.js', () => {
     parseURLSpy = vi.spyOn(Parser.prototype, 'parseURL');
     axiosGetSpy = vi.spyOn(axios, 'get');
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    loggerDebugSpy = vi.spyOn(app.logger, 'debug');
     loggerInfoSpy = vi.spyOn(app.logger, 'info');
+    loggerWarnSpy = vi.spyOn(app.logger, 'warn');
     loggerErrorSpy = vi.spyOn(app.logger, 'error');
   });
 
@@ -202,9 +206,9 @@ describe('packages/rss_polling/app.js', () => {
     expect(ddbMock.commandCalls(PutCommand)[0].args[0].input.TableName).toBe('podcast_movies');
   });
 
-  it('skips episodes whose title cannot be parsed', async () => {
+  it('skips known non-movie episodes (like mailbags) at debug level without logging an error', async () => {
     parseURLSpy.mockResolvedValue({
-      items: [makeEpisode({ title: 'Mailbag Special Without Movie Title', guid: 'guid-no-title' })],
+      items: [makeEpisode({ title: 'A 2026 Rewatchables Mailbag', guid: 'guid-mailbag-2026' })],
     });
 
     const result = await app.handler({});
@@ -212,6 +216,37 @@ describe('packages/rss_polling/app.js', () => {
     expect(result).toBe('Lambda function execution successful!');
     expect(ddbMock.calls()).toHaveLength(0);
     expect(axiosGetSpy).not.toHaveBeenCalled();
+    expect(loggerDebugSpy).toHaveBeenCalledWith(
+      { podGuid: 'guid-mailbag-2026', podTitle: 'A 2026 Rewatchables Mailbag' },
+      'Skipping non-movie episode'
+    );
+    expect(loggerWarnSpy).not.toHaveBeenCalled();
+    expect(loggerErrorSpy).not.toHaveBeenCalled();
+    expect(loggerInfoSpy).toHaveBeenCalledWith(
+      { podCount: 1, saveCount: 0, skipCount: 1 },
+      'Podcast processing complete'
+    );
+  });
+
+  it('skips episodes with unexpected unparseable titles at warn level without logging an error', async () => {
+    parseURLSpy.mockResolvedValue({
+      items: [makeEpisode({ title: 'Special Episode Without Movie Title', guid: 'guid-no-title' })],
+    });
+
+    const result = await app.handler({});
+
+    expect(result).toBe('Lambda function execution successful!');
+    expect(ddbMock.calls()).toHaveLength(0);
+    expect(axiosGetSpy).not.toHaveBeenCalled();
+    expect(loggerWarnSpy).toHaveBeenCalledWith(
+      { podGuid: 'guid-no-title', podTitle: 'Special Episode Without Movie Title' },
+      'Skipping episode with unparseable movie title'
+    );
+    expect(loggerErrorSpy).not.toHaveBeenCalled();
+    expect(loggerInfoSpy).toHaveBeenCalledWith(
+      { podCount: 1, saveCount: 0, skipCount: 1 },
+      'Podcast processing complete'
+    );
   });
 
   it('skips episodes that already exist in DynamoDB via GetCommand', async () => {

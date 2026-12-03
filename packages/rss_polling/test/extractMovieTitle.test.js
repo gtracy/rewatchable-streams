@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { extractMovieTitle } from '../title.js';
+import { describe, it, expect, vi } from 'vitest';
+import { extractMovieTitle, isNonMovieEpisode } from '../title.js';
 
 // Cases folded in from the old ad-hoc packages/rss_polling/test.js scratch
 // file (deleted as part of the Vitest harness setup, issue #61).
@@ -27,7 +27,50 @@ describe('extractMovieTitle', () => {
     expect(extractMovieTitle('Miami Vice: Calderone’s Return (Part 1 + 2)')).toBe('Miami Vice');
   });
 
-  it('returns null when no title can be found', () => {
-    expect(extractMovieTitle('No quoted title here at all')).toBeNull();
+  it('returns null and logs debug for known non-movie episodes', () => {
+    const log = { debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    expect(extractMovieTitle('A 2026 Rewatchables Mailbag', log)).toBeNull();
+    expect(log.debug).toHaveBeenCalledWith(
+      { title: 'A 2026 Rewatchables Mailbag' },
+      'Skipping non-movie episode'
+    );
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it('still extracts a quoted movie title even if it contains a non-movie keyword', () => {
+    expect(extractMovieTitle('‘The Mailbag’ With Bill Simmons')).toBe('The Mailbag');
+  });
+
+  it('returns null and logs warn when no title can be found', () => {
+    const log = { debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    expect(extractMovieTitle('No quoted title here at all', log)).toBeNull();
+    expect(log.warn).toHaveBeenCalledWith(
+      { title: 'No quoted title here at all' },
+      'Missing movie title'
+    );
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it('handles non-string inputs safely', () => {
+    expect(extractMovieTitle(undefined)).toBeNull();
+    expect(extractMovieTitle(null)).toBeNull();
+  });
+});
+
+describe('isNonMovieEpisode', () => {
+  it('matches known non-movie episode patterns case-insensitively', () => {
+    expect(isNonMovieEpisode('A 2026 Rewatchables Mailbag')).toBe(true);
+    expect(isNonMovieEpisode('A 2025 Rewatchables mailbag')).toBe(true);
+    expect(isNonMovieEpisode('MAILBAG: Listener Questions')).toBe(true);
+  });
+
+  it('does not match regular movie episodes or non-strings', () => {
+    expect(isNonMovieEpisode('‘Heat’ With Bill Simmons and Chris Ryan')).toBe(false);
+    expect(isNonMovieEpisode('No quoted title here at all')).toBe(false);
+    expect(isNonMovieEpisode(undefined)).toBe(false);
+    expect(isNonMovieEpisode(null)).toBe(false);
   });
 });
