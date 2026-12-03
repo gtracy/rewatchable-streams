@@ -325,6 +325,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
       externalModules: [
         '@aws-sdk/client-cloudfront',
         '@aws-sdk/client-dynamodb',
+        '@aws-sdk/client-lambda',
         '@aws-sdk/client-s3',
         '@aws-sdk/lib-dynamodb',
       ],
@@ -371,11 +372,12 @@ export class RewatchableStreamsStack extends cdk.Stack {
         NODE_ENV: 'prod',
         DYNAMO_MOVIE_STREAMS_TABLE: this.movieStreamsTable.tableName,
         MOVIE_OF_THE_NIGHT_API_KEY: motnApiKey,
+        BUILD_JSON_FUNCTION_NAME: 'rewatchables-build-JSON',
       },
     });
     this.streamFetchFunction.applyRemovalPolicy(cdk.RemovalPolicy.RETAIN);
 
-    // 5.3 rewatchables-stream-refresh (unscheduled per architectural decision)
+    // 5.3 rewatchables-stream-refresh (daily batch via EventBridge)
     this.streamRefreshFunction = new nodejs.NodejsFunction(this, 'StreamRefreshFunction', {
       functionName: 'rewatchables-stream-refresh',
       description: 'Refreshes streaming availability for the oldest movie_streams records',
@@ -391,8 +393,11 @@ export class RewatchableStreamsStack extends cdk.Stack {
       environment: {
         NODE_ENV: 'prod',
         DYNAMO_MOVIE_STREAMS_TABLE: this.movieStreamsTable.tableName,
+        MOVIE_STREAMS_TABLE: this.movieStreamsTable.tableName,
         MOVIE_OF_THE_NIGHT_API_KEY: motnApiKey,
-        STREAM_REFRESH_LIMIT: '1',
+        STREAM_REFRESH_LIMIT: '25',
+        STREAM_REFRESH_PACING_MS: '500',
+        STREAM_REFRESH_QUOTA_RESERVE: '25',
       },
     });
     this.streamRefreshFunction.applyRemovalPolicy(cdk.RemovalPolicy.RETAIN);
@@ -451,7 +456,7 @@ export class RewatchableStreamsStack extends cdk.Stack {
     let fetchUrlApiEndpointValue = `https://${LIVE_REST_API_ID}.execute-api.${this.region}.amazonaws.com/prod/`;
 
     if (!isImportMode) {
-      // 6.1 EventBridge Hourly Rule -> rewatchables-rss-polling
+      // 6.1 EventBridge Rules -> rss-polling (hourly), stream-refresh (daily 09:15 UTC), build-JSON (daily 09:25 UTC)
       const rssPollingRule = new events.CfnRule(this, 'RssPollingHourlyRule', {
         name: 'rewatchables-rss-polling-hourly',
         description: 'Polls The Rewatchables RSS feed every hour at minute 2',
@@ -465,7 +470,38 @@ export class RewatchableStreamsStack extends cdk.Stack {
         ],
       });
 
-      // 6.2 DynamoDB Stream EventSourceMappings
+      const streamRefreshRule = new events.CfnRule(this, 'StreamRefreshDailyRule', {
+        name: 'rewatchables-stream-refresh-daily',
+        description:
+          'Refreshes streaming availability for the 25 oldest movie_streams records daily at 09:15 UTC',
+        scheduleExpression: 'cron(15 9 * * ? *)',
+        state: 'ENABLED',
+        targets: [
+          {
+            id: 'rewatchables-stream-refresh-target',
+            arn: this.streamRefreshFunction.functionArn,
+          },
+        ],
+      });
+
+      const buildJsonRule = new events.CfnRule(this, 'BuildJsonDailyRule', {
+        name: 'rewatchables-build-json-daily',
+        description:
+          'Rebuilds podcast_movie_data.json, static HTML pages, and SEO artifacts daily at 09:25 UTC after stream refresh',
+        scheduleExpression: 'cron(25 9 * * ? *)',
+        state: 'ENABLED',
+        targets: [
+          {
+            id: 'rewatchables-build-json-target',
+            arn: this.buildJsonFunction.functionArn,
+          },
+        ],
+      });
+
+      // 6.2 DynamoDB Stream EventSourceMapping (podcast_movies -> rewatchables-stream-fetch)
+      // Note: rewatchables-build-JSON is intentionally decoupled from movie_streams's
+      // DynamoDB Stream to avoid multi-shard fan-out and redundant CloudFront invalidations;
+      // it runs once daily via BuildJsonDailyRule and asynchronously after new inserts in streams_fetch.
       new lambda.CfnEventSourceMapping(this, 'StreamFetchEventSourceMapping', {
         eventSourceArn: this.podcastMoviesTable.tableStreamArn,
         functionName: this.streamFetchFunction.functionArn,
@@ -474,17 +510,6 @@ export class RewatchableStreamsStack extends cdk.Stack {
         maximumBatchingWindowInSeconds: 10,
         maximumRetryAttempts: 3,
         bisectBatchOnFunctionError: true,
-        enabled: true,
-      });
-
-      new lambda.CfnEventSourceMapping(this, 'BuildJsonEventSourceMapping', {
-        eventSourceArn: this.movieStreamsTable.tableStreamArn,
-        functionName: this.buildJsonFunction.functionArn,
-        startingPosition: 'LATEST',
-        batchSize: 100,
-        maximumBatchingWindowInSeconds: 0,
-        maximumRetryAttempts: 2,
-        bisectBatchOnFunctionError: false,
         enabled: true,
       });
 
@@ -525,17 +550,27 @@ export class RewatchableStreamsStack extends cdk.Stack {
         sourceArn: rssPollingRule.attrArn,
       });
 
-      // 7.2 rewatchables-stream-fetch permissions (DynamoDB stream read + movie_streams write)
+      // 7.2 rewatchables-stream-fetch permissions (DynamoDB stream read + movie_streams write + async build-JSON invoke)
       this.podcastMoviesTable.grantStreamRead(this.streamFetchFunction);
       this.movieStreamsTable.grantWriteData(this.streamFetchFunction);
+      this.buildJsonFunction.grantInvoke(this.streamFetchFunction);
 
-      // 7.3 rewatchables-stream-refresh permissions (unscheduled)
+      // 7.3 rewatchables-stream-refresh permissions & EventBridge invoke permission
       this.movieStreamsTable.grantReadWriteData(this.streamRefreshFunction);
+      this.streamRefreshFunction.addPermission('AllowEventBridgeDailyInvoke', {
+        principal: new iam.ServicePrincipal('events.amazonaws.com'),
+        action: 'lambda:InvokeFunction',
+        sourceArn: streamRefreshRule.attrArn,
+      });
 
-      // 7.4 rewatchables-build-JSON permissions (DynamoDB stream + table read + S3 + CloudFront)
-      this.movieStreamsTable.grantStreamRead(this.buildJsonFunction);
+      // 7.4 rewatchables-build-JSON permissions (EventBridge daily invoke + table read + S3 + CloudFront)
       this.podcastMoviesTable.grantReadData(this.buildJsonFunction);
       this.movieStreamsTable.grantReadData(this.buildJsonFunction);
+      this.buildJsonFunction.addPermission('AllowEventBridgeDailyInvoke', {
+        principal: new iam.ServicePrincipal('events.amazonaws.com'),
+        action: 'lambda:InvokeFunction',
+        sourceArn: buildJsonRule.attrArn,
+      });
       this.buildJsonFunction.addToRolePolicy(
         new iam.PolicyStatement({
           sid: 'ReadIndexHtmlForSeoInjection',
