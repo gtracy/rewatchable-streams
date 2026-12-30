@@ -63,7 +63,7 @@ flowchart LR
 | `packages/landing-page` | React (Vite/MUI) web app served from S3 + CloudFront. |
 | `infra/` | AWS CDK (TypeScript) stack managing DynamoDB, S3, CloudFront, API Gateway, Lambdas, and EventBridge. |
 | `utils/` | Shared code, including `streams.js` (Movie of the Night fetch logic). |
-| `bin/` | `initDynamo.js` (create the DynamoDB tables), `backfill-streams.js` (backfill `movie_streams` from `podcast_movies`). |
+| `bin/` | `initDynamo.js` (create the DynamoDB tables), `backfill-streams.js` (backfill `movie_streams` from `podcast_movies`), `lookup-movie.js` (read-only per-movie diagnostic across DynamoDB, TMDB, and Streaming Availability). |
 | `config.js` | Root config: environment, log level, and AWS/DynamoDB Local settings. |
 | `samples/` | Example DynamoDB items, TMDB responses, and streaming entries. |
 | `scripts/` | `smoke-signed-url.mjs` — smoke-test for the signed-URL flow. |
@@ -190,6 +190,24 @@ real keys):
    ```
 
    *(All Node.js packages log structured JSON via `pino`. Pipe any command through `| npx pino-pretty` for human-readable terminal output.)*
+
+## Debugging a Movie
+
+`bin/lookup-movie.js` is a strictly read-only diagnostic that shows one
+movie's state side by side across DynamoDB (`podcast_movies` +
+`movie_streams`), TMDB, and Movie of the Night (Streaming Availability),
+flagging missing records, failed refreshes, upstream API errors, and
+cross-system mismatches (`tmdb_id`, `imdb_id`, title, release year). It never
+prints API keys. Exit codes: `0` = all checked systems agree, `2` =
+discrepancies or upstream errors, `1` = invalid arguments.
+
+```bash
+npm run debug:movie -- 575265 --prod      # live DynamoDB + APIs
+node bin/lookup-movie.js --imdb tt0113277  # resolve from an IMDb id
+node bin/lookup-movie.js --pod-guid <guid> --json
+node bin/lookup-movie.js 949 --skip-apis   # DynamoDB only (local by default)
+node bin/lookup-movie.js --help
+```
 
 ## Testing
 
