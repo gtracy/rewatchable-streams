@@ -220,12 +220,31 @@ by AWS CDK (`infra/`) and automated via GitHub Actions
 ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)) using GitHub
 OIDC (`GitHubActions-CDK-RewatchableStreams`):
 
-- **Automatic:** Merging or pushing to `main` runs the full test suite, deploys
+- **Release:** Publishing a GitHub release runs the full verify suite
+  (fixtures, backend, frontend, CDK tests & synth, frontend build) **and**
+  CodeQL (`javascript-typescript`, via
+  [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml)) in parallel;
+  the deploy job only runs if both pass. It then deploys
   `RewatchableStreamsStack` via `cdk deploy`, syncs `packages/landing-page/build/`
   to `s3://rewatchables/webapp/` (preserving `www_job` SEO artifacts), invokes
   `rewatchables-build-JSON` to enrich `index.html` and invalidate CloudFront,
-  and runs post-deploy smoke checks.
+  and runs post-deploy smoke checks. Pushes to `main` do **not** deploy.
 - **Manual (GitHub):** Trigger **Actions → Deploy → Run workflow** (`workflow_dispatch`).
 - **Manual (Local CLI):** Run `npm run cdk:diff` or `npm run cdk:deploy` from the
   repo root (requires `TMDB_API_KEY` and `MOVIE_OF_THE_NIGHT_API_KEY` in SSM
   Parameter Store under `/rewatchables/prod/`).
+
+CodeQL also runs standalone on pushes and pull requests to `main` and weekly
+(Mondays 06:23 UTC).
+
+### `main` branch protection (repo-admin checklist)
+
+These are GitHub Settings / Ruleset options for the repo admin — they cannot
+be set from a PR and must be applied manually in **Settings → Rules →
+Rulesets** (or **Settings → Branches**):
+
+- [ ] Block force pushes to `main` (`allow_force_pushes: false`)
+- [ ] Require a pull request before merging to `main`
+- [ ] Require status checks to pass before merging: `Shared Fixtures`,
+  `Backend Tests`, `Frontend Tests & Build`, `CDK Infrastructure Tests & Synth`,
+  and CodeQL (`CodeQL Analysis`)
