@@ -15,7 +15,8 @@
         "cdk:synth": "cd infra && npx cdk synth",
         "cdk:diff": "cd infra && npx cdk diff",
         "cdk:deploy": "cd infra && npx cdk deploy",
-        "test": "npm run test:fixtures && npm run test:backend && npm run test:frontend && npm run test:infra"
+        "test": "npm run test:fixtures && npm run test:backend && npm run test:frontend && npm run test:infra",
+        "debug:movie": "node bin/lookup-movie.js"
     },
     "repository": {
         "type": "git",
